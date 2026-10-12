@@ -14,9 +14,8 @@ def main(argv: list[str] | None = None) -> int:
         argv = sys.argv[1:]
     setup_logging(False)
     if argv and argv[0] == "desktop":
-        from clippon.desktop import main as desktop_main
-
-        return desktop_main(argv[1:])
+        error("clip", "use clipponctl desktop on WAYLAND")
+        return 2
     try:
         cfg = parse_args(argv)
     except ClipponError as exc:

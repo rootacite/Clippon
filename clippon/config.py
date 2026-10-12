@@ -67,13 +67,14 @@ instance, so its sound goes to a sink inside that instance (STREAM_SINK, before
 a session starts). Sunshine captures the virtual sink it swaps the default to,
 and none of this is visible to the host's audio stack.
 
-The main desktop is a different command. It does not start cage:
+The main desktop is a clipponctl command. It does not start cage:
 
-  clippon desktop on wayland-0
-  clippon desktop off
+  clipponctl desktop on wayland-0
+  clipponctl desktop off
 
 `wayland-0` is the socket name of the compositor you are sitting at.
-`clippon desktop --help` explains it.
+`clipponctl desktop --help` explains it. While it is on, Moonlight lists one
+Application named desktop.
 
 Examples:
   clippon -- kitty
@@ -214,7 +215,7 @@ def parse_args(argv: list[str], environ: Mapping[str, str] | None = None) -> Con
             f"(got {desktop!r})"
         )
     if desktop and not instance:
-        raise ClipponError("use `clippon desktop on WAYLAND` to stream the desktop")
+        raise ClipponError("use `clipponctl desktop on WAYLAND` to stream the desktop")
     if desktop and args:
         raise ClipponError("desktop capture does not take a command")
     if not desktop and not args:

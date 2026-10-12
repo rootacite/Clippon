@@ -13,7 +13,7 @@ from clippon.ports import BASE_PORT
 # vb-<name> must fit in IFNAMSIZ-1 (15). "vb-" is three characters.
 _NAME = re.compile(r"[a-z][a-z0-9-]{0,11}")
 
-# The desktop session is one instance, addressed by `clippon desktop`. Its
+# The desktop session is one instance, addressed by `clipponctl desktop`. Its
 # virtual devices are tagged @host, which the udev helper maps to seat0.
 # "host" is therefore not an instance name: that tag would otherwise land a
 # cage session's keyboard on the compositor the user is sitting at.
@@ -44,7 +44,7 @@ def validate_name(name: str) -> None:
     if name == "host":
         raise ValueError(
             "instance name 'host' is reserved; it is the seat tag for "
-            "`clippon desktop on`"
+            "`clipponctl desktop on`"
         )
     if _NAME.fullmatch(name) is None:
         raise ValueError(

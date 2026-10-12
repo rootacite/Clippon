@@ -1247,12 +1247,13 @@ class DesktopCommandTests(unittest.TestCase):
     def test_on_and_off_are_daemon_requests(self) -> None:
         from clippon.desktop import parse_desktop
 
-        on = parse_desktop(["on", "--encoder", "soft", "wayland-1"])
+        on = parse_ctl(["desktop", "on", "--encoder", "soft", "wayland-1"], environ={"HOME": "/home/me"})
         self.assertEqual(on["op"], "desktop-on")
         self.assertEqual(on["display"], "wayland-1")
         self.assertEqual(on["encoder"], "soft")
         self.assertFalse(on["verbose"])
-        off = parse_desktop(["off"])
+        self.assertEqual(parse_desktop(["on", "--encoder", "soft", "wayland-1"]), on)
+        off = parse_ctl(["desktop", "off"])
         self.assertEqual(off, {"op": "desktop-off"})
         for argv in (["on"], ["on", "wayland-0", "wayland-1"], ["on", "/tmp/wayland-0"], ["off", "now"]):
             with self.assertRaises(ClipponError):

@@ -191,7 +191,7 @@ class Daemon:
     def start(self, request: dict[str, object]) -> dict[str, object]:
         name = _required_name(request)
         if name == DESKTOP_NAME:
-            raise ClipponError("desktop is reserved; use `clippon desktop on WAYLAND`")
+            raise ClipponError("desktop is reserved; use `clipponctl desktop on WAYLAND`")
         command = request.get("command")
         if not isinstance(command, list) or not command or not all(isinstance(item, str) for item in command):
             raise ClipponError("command must be a non-empty list of strings")
@@ -309,7 +309,7 @@ class Daemon:
                 shown = current if isinstance(current, str) and current else "running"
                 raise ClipponError(
                     f"desktop is already on ({shown} as pid {rec['pid']}); "
-                    "clippon desktop off first"
+                    "clipponctl desktop off first"
                 )
         directory = instance_dir(state_home(), name)
         identity = ensure_identity()
@@ -373,7 +373,8 @@ class Daemon:
             "ok": True,
             "message": (
                 f"desktop on {display} pid {pid} at {ip}, ports from {port}, "
-                f"capture {capture}, encoder {encoder}; input seat0, session audio"
+                f"capture {capture}, encoder {encoder}; "
+                f"application {name}, input seat0, session audio"
             ),
             "name": name,
             "pid": pid,

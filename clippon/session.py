@@ -276,7 +276,7 @@ class Session:
             "audio    session stack",
             f"tray     {plan.note}",
             f"logs     {self._log_paths['sunshine']}",
-            "stop     clippon desktop off",
+            "stop     clipponctl desktop off",
         ]
         block("ready\n" + "\n".join(rows))
 

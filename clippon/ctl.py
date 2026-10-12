@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from clippon.config import ClipponError, parse_args
+from clippon.desktop import parse_desktop
 from clippon.instance import sunshine_encoder, validate_name
 from clippon.log import error, note, setup_logging
 from clippon.protocol import daemon_sock, dumps, recv_obj
@@ -35,6 +36,8 @@ Usage: clipponctl <command>
   release NAME
   expose NAME
   hide
+  desktop on [--verbose] [--encoder vaapi|vulkan|soft] WAYLAND
+  desktop off
   pin 1234
 
 start runs that command inside its own network namespace on its own port
@@ -61,9 +64,12 @@ replaces the whole environment list; leaving it out keeps the saved one.
 Deleting that file restores the built-in preset. set-quick does not talk to
 clippond.
 
-The main desktop is not a start target. Stream the compositor you are
-sitting at with `clippon desktop on wayland-0`, and stop it with
-`clippon desktop off`.
+desktop on streams the Wayland compositor that owns WAYLAND (a socket name
+such as wayland-0, under $XDG_RUNTIME_DIR) and lists it as the Application
+named desktop. It does not start cage. Client input is tagged onto seat0, and
+audio uses that session's PipeWire. desktop off stops that instance, and the
+Application leaves the list. A second on while one is running is refused.
+The name desktop is reserved, so start cannot use it.
 
 clippond must already be running for every other command (systemd --user unit
 clippond.service).
@@ -92,6 +98,8 @@ def parse_ctl(argv: list[str], environ: Mapping[str, str] | None = None) -> dict
         return {"op": "set-quick", "local": True, "text": text}
     if op == "start":
         return _parse_start(argv[1:], environ)
+    if op == "desktop":
+        return parse_desktop(argv[1:])
     raise ClipponError(
         f"unknown command {op!r}; try clipponctl --help",
         code=2,
@@ -216,7 +224,7 @@ def _parse_start(argv: list[str], environ: Mapping[str, str] | None) -> dict[str
             encoder = "vaapi"
     if name == "desktop":
         raise ClipponError(
-            "desktop is reserved; use `clippon desktop on WAYLAND`",
+            "desktop is reserved; use `clipponctl desktop on WAYLAND`",
             code=2,
         )
     return {

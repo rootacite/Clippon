@@ -1,22 +1,20 @@
 """Stream the compositor the user is sitting at.
 
-`clippon desktop on wayland-N` asks clippond for one instance named desktop.
-That instance does not start cage or a private audio stack. Sunshine captures
-the named Wayland socket, its virtual input is tagged @host so udev puts it on
-seat0, and it connects to the session's PipeWire.
+`clipponctl desktop on wayland-N` asks clippond for one instance named desktop.
+That instance is one Application in the list Moonlight sees. It does not start
+cage or a private audio stack. Sunshine captures the named Wayland socket, its
+virtual input is tagged @host so udev puts it on seat0, and it connects to the
+session's PipeWire. `desktop off` stops the instance, and the Application goes
+with it.
 """
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 from clippon.artwork import parse_sockets
 from clippon.config import ClipponError, display_ok
-from clippon.ctl import transact
 from clippon.instance import sunshine_encoder
-from clippon.log import error, note, setup_logging
-from clippon.protocol import daemon_sock
 
 SEAT_TAG_INSTALL = Path("/usr/local/libexec/clippon-seat-tag")
 # The installed rule still forcing this sends the desktop pointer at cage's
@@ -24,20 +22,20 @@ SEAT_TAG_INSTALL = Path("/usr/local/libexec/clippon-seat-tag")
 _STALE_OUTPUT = 'ENV{WL_OUTPUT}="HEADLESS-1"'
 
 HELP = """\
-Usage: clippon desktop on [--verbose] [--encoder vaapi|vulkan|soft] WAYLAND
-       clippon desktop off
+Usage: clipponctl desktop on [--verbose] [--encoder vaapi|vulkan|soft] WAYLAND
+       clipponctl desktop off
 
 on streams the Wayland compositor that owns WAYLAND (a socket name such as
-wayland-0, under $XDG_RUNTIME_DIR). The session is the instance named desktop,
-so Moonlight lists it as an application of that name and reaches it through
-the gateway like any other instance.
+wayland-0, under $XDG_RUNTIME_DIR) and adds one Application named desktop.
+Moonlight reaches it through the gateway like any other application. off
+removes that Application by stopping the instance.
 
 Input from the client is tagged onto seat0, which is the seat the compositor
 you are sitting at already reads. Audio uses that session's PipeWire. Cage is
 not started, and neither is a private audio stack.
 
-off stops that instance. A second on while one is running is refused; turn it
-off first to point it at a different socket.
+A second on while one is running is refused; turn it off first to point it at
+a different socket.
 
 clippond must already be running (systemd --user unit clippond.service).
 The udev helper and rule have to be the ones from this tree: @host is seat0,
@@ -107,7 +105,7 @@ def parse_desktop(argv: list[str]) -> dict[str, object]:
         return {"op": "desktop-off"}
     if action != "on":
         raise ClipponError(
-            f"unknown desktop command {action!r}; try clippon desktop --help",
+            f"unknown desktop command {action!r}; try clipponctl desktop --help",
             code=2,
         )
     verbose = False
@@ -152,26 +150,3 @@ def parse_desktop(argv: list[str]) -> dict[str, object]:
         "encoder": encoder,
         "verbose": verbose,
     }
-
-
-def main(argv: list[str] | None = None) -> int:
-    setup_logging(False)
-    args = list(sys.argv[1:] if argv is None else argv)
-    # `clippon desktop ...` arrives here without the leading word. Calling
-    # main from cli passes argv[1:]. A direct call keeps that shape.
-    if args and args[0] == "desktop":
-        args = args[1:]
-    try:
-        request = parse_desktop(args)
-        response = transact(daemon_sock(), request)
-    except ClipponError as exc:
-        error("desk", "%s", exc)
-        if exc.code == 2:
-            print(HELP, end="", file=sys.stderr)
-        return exc.code
-    if not response.get("ok"):
-        error("desk", "%s", response.get("error") or "failed")
-        return 1
-    message = response.get("message")
-    note("desk", "%s", message if isinstance(message, str) else "ok")
-    return 0
