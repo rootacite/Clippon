@@ -7,11 +7,25 @@
 # Untagged devices keep the shared seat, which is how a single-instance setup
 # and any older Sunshine binary behave.
 #
-# usage: clippon-seat-tag %k      (udev IMPORT{program}, prints ID_SEAT=...)
+# "@host" is not an instance. `clippon desktop on` tags the devices that should
+# be read by the compositor the user is sitting at, which is seat0. Those lines
+# omit WL_OUTPUT: HEADLESS-1 is cage's output, and pinning it here would send
+# the desktop pointer at an output that does not exist.
+#
+# usage: clippon-seat-tag %k      (udev IMPORT{program}, prints KEY=VALUE lines)
 set -u
 sysfs=${CLIPPON_SYSFS:-/sys/class/input}
 name=$(cat "$sysfs/$1/device/name" 2>/dev/null || true)
 case "$name" in
-	*@*) printf 'ID_SEAT=seat-cage-%s\n' "${name##*@}" ;;
-	*) printf 'ID_SEAT=seat-cage\n' ;;
+	*@host)
+		printf 'ID_SEAT=seat0\n'
+		;;
+	*@*)
+		printf 'ID_SEAT=seat-cage-%s\n' "${name##*@}"
+		printf 'WL_OUTPUT=HEADLESS-1\n'
+		;;
+	*)
+		printf 'ID_SEAT=seat-cage\n'
+		printf 'WL_OUTPUT=HEADLESS-1\n'
+		;;
 esac

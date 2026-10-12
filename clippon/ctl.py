@@ -61,6 +61,10 @@ replaces the whole environment list; leaving it out keeps the saved one.
 Deleting that file restores the built-in preset. set-quick does not talk to
 clippond.
 
+The main desktop is not a start target. Stream the compositor you are
+sitting at with `clippon desktop on wayland-0`, and stop it with
+`clippon desktop off`.
+
 clippond must already be running for every other command (systemd --user unit
 clippond.service).
 """
@@ -210,6 +214,11 @@ def _parse_start(argv: list[str], environ: Mapping[str, str] | None) -> dict[str
         env = dict(cfg.env)
         if not encoder_set:
             encoder = "vaapi"
+    if name == "desktop":
+        raise ClipponError(
+            "desktop is reserved; use `clippon desktop on WAYLAND`",
+            code=2,
+        )
     return {
         "op": "start",
         "name": name,

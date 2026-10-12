@@ -6,7 +6,9 @@
 # device names get an "@<instance>" suffix from libclippon_vhid_name.so, and
 # clippon-seat-tag turns that suffix into ID_SEAT=seat-cage-<instance>. A device
 # without a suffix keeps the shared "seat-cage", which covers single-instance
-# setups and older Sunshine binaries.
+# setups and older Sunshine binaries. The suffix "@host" is the desktop
+# session: those devices are seat0, so the compositor the user is sitting at
+# reads them, and they do not get WL_OUTPUT.
 #
 # The second rule repeats the seat tag on purpose: 73-seat-late.rules tags every
 # device with $env{ID_SEAT}, and it runs before this file.
@@ -20,8 +22,9 @@
 # KERNEL=="event*" keeps the rule off the parent inputN device: the helper reads
 # the name from /sys/class/input/<event>/device/name, which only exists there.
 #
-# WL_OUTPUT is set for the absolute pointer. cage logs "cannot be mapped to an
-# output device" without it; HEADLESS-1 is the name wlroots gives the single
-# headless output (WLR_HEADLESS_OUTPUTS=1).
-ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="libvirtualhid*", IMPORT{program}="/usr/local/libexec/clippon-seat-tag %k", ENV{WL_OUTPUT}="HEADLESS-1"
+# WL_OUTPUT for a cage seat is printed by the helper, not assigned here. cage
+# logs "cannot be mapped to an output device" without it; HEADLESS-1 is the
+# name wlroots gives the single headless output (WLR_HEADLESS_OUTPUTS=1).
+# Assigning it in this file would also pin the desktop session's pointer.
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="libvirtualhid*", IMPORT{program}="/usr/local/libexec/clippon-seat-tag %k"
 ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="libvirtualhid*", TAG+="$env{ID_SEAT}"

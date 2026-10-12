@@ -130,6 +130,15 @@ To run one session without the daemon, on the host network:
 clippon --res 1920x1080 -- /path/to/program
 ```
 
+To stream the compositor you are sitting at, name its Wayland socket. That session is the instance `desktop`. It does not start cage. Client input is tagged onto seat0, so the compositor reads it, and audio uses that session's PipeWire.
+
+```bash
+clippon desktop on wayland-0
+clippon desktop off
+```
+
+`wayland-0` is the socket name under `$XDG_RUNTIME_DIR`. KWin is captured with Sunshine's kwin backend; any other compositor on that socket is captured with wlr. A second `on` while one is running is refused.
+
 ### Pair with Moonlight, then open an Application
 
 Add a host in Moonlight with the machine's LAN address (the gateway listens on every address of the host). The first connection asks for a PIN; Moonlight shows a four-digit one, and
@@ -147,6 +156,8 @@ The application list then contains one entry per session, named after the sessio
 | Command | What it does |
 | --- | --- |
 | `clippon [--verbose] [--res AxB[@C[Hz]]] [--env K=V]... [--] <command>` | Run one session in the foreground, on the host network. |
+| `clippon desktop on [--verbose] [--encoder vaapi\|vulkan\|soft] WAYLAND` | Stream that Wayland socket. Input goes to seat0, audio uses the session stack. |
+| `clippon desktop off` | Stop the desktop session. |
 | `clipponctl start NAME [--verbose] [--res ...] [--encoder vaapi\|vulkan\|soft] [--env K=V]... [--] <command>` | Create a session in its own namespace and start it. |
 | `clipponctl start --quick [--res ...] [--encoder ...] [--env K=V]... [--] <command>` | Start with the saved preset. The session name is the command's file name unless a NAME is written first. |
 | `clipponctl set-quick [--res ...] [--encoder ...] [--env K=V]...` | Print the `--quick` preset, or replace the parts you name. |

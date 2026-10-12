@@ -14,9 +14,12 @@ import sys
 import time
 from pathlib import Path
 
-from clippon.config import DEFAULT_SINK, ClipponError
+from clippon.artwork import socket_table
+from clippon.config import DEFAULT_SINK, UDEV_RULE_PATH, VHID_SHIM_PATH, ClipponError, display_ok
+from clippon.desktop import capture_for_comm, seat_routing_warnings, socket_comm
 from clippon.front import ensure_identity, instance_certificate, open_front, trust_instance
 from clippon.instance import (
+    DESKTOP_NAME,
     instance_dir,
     read_meta,
     state_home,
@@ -39,6 +42,35 @@ def clippon_argv(name: str, command: list[str], resolution: str, verbose: bool) 
         argv.append("--verbose")
     argv.extend(["--res", resolution, "--", *command])
     return argv
+
+
+def clippon_desktop_argv(display: str, verbose: bool) -> list[str]:
+    """The child that captures the host compositor. No cage command."""
+    argv = [
+        sys.executable,
+        str(ROOT / "bin" / "clippon"),
+        "--instance",
+        DESKTOP_NAME,
+        "--desktop",
+        display,
+    ]
+    if verbose:
+        argv.append("--verbose")
+    return argv
+
+
+def listed_command(meta: dict[str, object]) -> list[str]:
+    """What `clipponctl list` prints as the command.
+
+    A desktop session has no program. The column shows the socket it captures.
+    """
+    desktop = meta.get("desktop")
+    if isinstance(desktop, str) and desktop:
+        return ["desktop", desktop]
+    command = meta.get("command")
+    if isinstance(command, list) and all(isinstance(item, str) for item in command):
+        return list(command)
+    return []
 
 
 class Daemon:
@@ -117,6 +149,10 @@ class Daemon:
             return {"ok": True, "message": f"released {name} ({dropped} client session(s))"}
         if op == "start":
             return self.start(request)
+        if op == "desktop-on":
+            return self.desktop_on(request)
+        if op == "desktop-off":
+            return self.desktop_off()
         if op == "pin":
             pin = request.get("pin")
             if not isinstance(pin, str) or len(pin) != 4 or not pin.isdigit():
@@ -135,7 +171,6 @@ class Daemon:
                 if not isinstance(rec, dict):
                     continue
                 meta = read_meta(instance_dir(state_home(), name))
-                command = meta.get("command")
                 rows.append(
                     {
                         "name": name,
@@ -143,7 +178,7 @@ class Daemon:
                         "port": rec.get("port") if base_port_ok(rec.get("port")) else BASE_PORT,
                         "pid": rec.get("pid"),
                         "exited": bool(rec.get("exited")),
-                        "command": command if isinstance(command, list) else [],
+                        "command": listed_command(meta),
                     }
                 )
         return {
@@ -155,6 +190,8 @@ class Daemon:
 
     def start(self, request: dict[str, object]) -> dict[str, object]:
         name = _required_name(request)
+        if name == DESKTOP_NAME:
+            raise ClipponError("desktop is reserved; use `clippon desktop on WAYLAND`")
         command = request.get("command")
         if not isinstance(command, list) or not command or not all(isinstance(item, str) for item in command):
             raise ClipponError("command must be a non-empty list of strings")
@@ -241,6 +278,119 @@ class Daemon:
             "port": port,
             "lan": lan,
         }
+
+    def desktop_on(self, request: dict[str, object]) -> dict[str, object]:
+        display = request.get("display")
+        if not isinstance(display, str) or not display_ok(display):
+            raise ClipponError("display must be a socket name such as wayland-0")
+        runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+        socket_path = runtime / display
+        if not socket_path.is_socket():
+            raise ClipponError(f"{socket_path} is not a Wayland socket")
+        if not VHID_SHIM_PATH.is_file():
+            raise ClipponError(
+                f"{VHID_SHIM_PATH} is missing; desktop input cannot be tagged onto seat0"
+            )
+        warnings = seat_routing_warnings(UDEV_RULE_PATH)
+        if warnings:
+            raise ClipponError("\n".join(warnings))
+        name = DESKTOP_NAME
+        encoder = _encoder(request.get("encoder", "vaapi"))
+        verbose = bool(request.get("verbose"))
+        comm = socket_comm(runtime, display, socket_table())
+        capture = capture_for_comm(comm)
+        note("clip", "desktop %s owned by %s, capture %s", display, comm or "unknown", capture)
+        status = self._call({"op": "status"})
+        raw = status.get("instances")
+        if isinstance(raw, dict) and name in raw:
+            rec = raw[name]
+            if isinstance(rec, dict) and isinstance(rec.get("pid"), int) and alive(rec["pid"]):
+                current = read_meta(instance_dir(state_home(), name)).get("desktop")
+                shown = current if isinstance(current, str) and current else "running"
+                raise ClipponError(
+                    f"desktop is already on ({shown} as pid {rec['pid']}); "
+                    "clippon desktop off first"
+                )
+        directory = instance_dir(state_home(), name)
+        identity = ensure_identity()
+        shared = instance_certificate()
+        cert, key = shared if shared is not None else (None, None)
+        created = self._call({"op": "create", "name": name})
+        port = created.get("port")
+        if not base_port_ok(port):
+            port = BASE_PORT
+        log_path = directory / "spawn.log"
+        try:
+            write_instance(
+                directory,
+                name,
+                ["desktop"],
+                "",
+                "",
+                "disabled",
+                managed_tray("auto"),
+                verbose,
+                cert=cert,
+                key=key,
+                port=port,
+                encoder=encoder,
+                desktop=display,
+                capture=capture,
+            )
+            trust_instance(directory, identity, name)
+            log_path.touch(exist_ok=True)
+            spawned = self._call(
+                {
+                    "op": "spawn",
+                    "name": name,
+                    "argv": clippon_desktop_argv(display, verbose),
+                    "env": _child_env("", "disabled", managed_tray("auto"), {}),
+                    "stdout": str(log_path),
+                }
+            )
+        except (ClipponError, OSError):
+            self._destroy_quiet(name)
+            raise
+        pid = spawned.get("pid")
+        if not isinstance(pid, int):
+            self._destroy_quiet(name)
+            raise ClipponError("clippon-net did not return a pid")
+        time.sleep(0.5)
+        if not alive(pid):
+            detail = _tail(log_path)
+            self._destroy_quiet(name)
+            message = "desktop exited immediately"
+            if detail:
+                message = f"{message}\n{detail}"
+            raise ClipponError(message)
+        listed = self.list_instances()
+        ip = ""
+        for row in listed["instances"]:  # type: ignore[union-attr]
+            if isinstance(row, dict) and row.get("name") == name:
+                ip = str(row.get("ip") or "")
+        lan = listed.get("lan") if isinstance(listed.get("lan"), list) else []
+        return {
+            "ok": True,
+            "message": (
+                f"desktop on {display} pid {pid} at {ip}, ports from {port}, "
+                f"capture {capture}, encoder {encoder}; input seat0, session audio"
+            ),
+            "name": name,
+            "pid": pid,
+            "ip": ip,
+            "port": port,
+            "lan": lan,
+            "display": display,
+            "capture": capture,
+        }
+
+    def desktop_off(self) -> dict[str, object]:
+        status = self._call({"op": "status"})
+        raw = status.get("instances")
+        if not isinstance(raw, dict) or DESKTOP_NAME not in raw:
+            return {"ok": True, "message": "desktop is off"}
+        self.stop(DESKTOP_NAME)
+        return {"ok": True, "message": "desktop off"}
 
     def stop(self, name: str) -> None:
         status = self._call({"op": "status"})

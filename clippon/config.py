@@ -22,6 +22,8 @@ DEFAULT_SINK = "cage-sink"
 _RES_RE = re.compile(
     r"^(?:[0-9]+[xX][0-9]+(?:@[0-9]+(?:\.[0-9]+)?(?:[Hh][Zz])?)?)?$"
 )
+# The socket name under $XDG_RUNTIME_DIR, as the compositor created it.
+_DISPLAY_RE = re.compile(r"wayland-[0-9]+\Z")
 
 HELP = """\
 Usage: clippon [--verbose] [--res AxB[@C[Hz]]] [--] <command> [args...]
@@ -65,6 +67,14 @@ instance, so its sound goes to a sink inside that instance (STREAM_SINK, before
 a session starts). Sunshine captures the virtual sink it swaps the default to,
 and none of this is visible to the host's audio stack.
 
+The main desktop is a different command. It does not start cage:
+
+  clippon desktop on wayland-0
+  clippon desktop off
+
+`wayland-0` is the socket name of the compositor you are sitting at.
+`clippon desktop --help` explains it.
+
 Examples:
   clippon -- kitty
   clippon --res 1920x1080 -- steam -tenfoot
@@ -89,6 +99,7 @@ class Config:
     runtime_dir: Path
     log_dir: Path
     instance: str = ""
+    desktop: str = ""
     env: tuple[tuple[str, str], ...] = ()
     resolution_set: bool = False
     shim: Path = SHIM_PATH
@@ -104,6 +115,11 @@ class Config:
 
 def resolution_ok(value: str) -> bool:
     return _RES_RE.fullmatch(value) is not None
+
+
+def display_ok(value: str) -> bool:
+    """True for a compositor socket name such as wayland-0."""
+    return _DISPLAY_RE.fullmatch(value) is not None
 
 
 def env_pair(value: str) -> tuple[str, str]:
@@ -128,6 +144,7 @@ def parse_args(argv: list[str], environ: Mapping[str, str] | None = None) -> Con
     res_set = False
     verbose = False
     instance = ""
+    desktop = ""
     extra: list[tuple[str, str]] = []
 
     while args:
@@ -155,6 +172,16 @@ def parse_args(argv: list[str], environ: Mapping[str, str] | None = None) -> Con
             instance = args[1]
             del args[:2]
             continue
+        if item == "--desktop":
+            if len(args) < 2:
+                raise ClipponError("--desktop needs a wayland socket name")
+            desktop = args[1]
+            del args[:2]
+            continue
+        if item.startswith("--desktop="):
+            desktop = item[len("--desktop=") :]
+            del args[0]
+            continue
         if item == "--res":
             if len(args) < 2:
                 raise ClipponError("--res needs an argument, e.g. --res 1920x1080")
@@ -181,7 +208,16 @@ def parse_args(argv: list[str], environ: Mapping[str, str] | None = None) -> Con
             "--res: expected AxB or AxB@C[Hz], e.g. 1920x1080 or "
             f"2560x1440@120Hz (got {res_opt!r})"
         )
-    if not args:
+    if desktop and not display_ok(desktop):
+        raise ClipponError(
+            "--desktop: expected a socket name such as wayland-0 "
+            f"(got {desktop!r})"
+        )
+    if desktop and not instance:
+        raise ClipponError("use `clippon desktop on WAYLAND` to stream the desktop")
+    if desktop and args:
+        raise ClipponError("desktop capture does not take a command")
+    if not desktop and not args:
         raise ClipponError("a command is required", code=2)
     if instance:
         try:
@@ -217,6 +253,7 @@ def parse_args(argv: list[str], environ: Mapping[str, str] | None = None) -> Con
         runtime_dir=Path(runtime),
         log_dir=log_dir,
         instance=instance,
+        desktop=desktop,
         env=tuple(extra),
         resolution_set=res_set,
     )

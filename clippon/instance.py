@@ -13,6 +13,14 @@ from clippon.ports import BASE_PORT
 # vb-<name> must fit in IFNAMSIZ-1 (15). "vb-" is three characters.
 _NAME = re.compile(r"[a-z][a-z0-9-]{0,11}")
 
+# The desktop session is one instance, addressed by `clippon desktop`. Its
+# virtual devices are tagged @host, which the udev helper maps to seat0.
+# "host" is therefore not an instance name: that tag would otherwise land a
+# cage session's keyboard on the compositor the user is sitting at.
+DESKTOP_NAME = "desktop"
+HOST_VHID_TAG = "@host"
+HOST_SEAT = "seat0"
+
 # What `clipponctl start --encoder` accepts, and the name Sunshine's `encoder`
 # key uses. "soft" is the CLI word; Sunshine calls that backend "software".
 ENCODERS = {
@@ -33,6 +41,11 @@ def sunshine_encoder(choice: str) -> str:
 
 
 def validate_name(name: str) -> None:
+    if name == "host":
+        raise ValueError(
+            "instance name 'host' is reserved; it is the seat tag for "
+            "`clippon desktop on`"
+        )
     if _NAME.fullmatch(name) is None:
         raise ValueError(
             "instance name must match [a-z][a-z0-9-]{0,11} "
@@ -82,6 +95,7 @@ def sunshine_conf(
     key: Path | None = None,
     port: int = BASE_PORT,
     encoder: str = "vaapi",
+    capture: str = "",
 ) -> str:
     """Absolute paths so two instances never share apps or state.
 
@@ -90,16 +104,20 @@ def sunshine_conf(
     *port* is this instance's own base port; the rest of its ports are offsets
     from it, which is what lets several instances listen at once. *encoder* is
     a Sunshine backend name (`vaapi`, `vulkan` or `software`), already mapped
-    from the `--encoder` argument.
+    from the `--encoder` argument. *capture*, when set, is Sunshine's capture
+    backend (`wlr` or `kwin`) so a desktop session follows the named Wayland
+    socket instead of KMS.
     """
     apps = directory / "apps.json"
     state = directory / "sunshine_state.json"
     key = key or (directory / "pkey.pem")
     cert = cert or (directory / "cert.pem")
     log = directory / "sunshine.log"
+    capture_line = f"capture = {capture}\n" if capture else ""
     return (
         f"port = {port}\n"
         f"encoder = {encoder}\n"
+        f"{capture_line}"
         f"address_family = ipv4\n"
         f"upnp = disabled\n"
         f"sunshine_name = {name}\n"
@@ -137,20 +155,24 @@ def meta_document(
     verbose: bool,
     port: int = BASE_PORT,
     encoder: str = "vaapi",
+    desktop: str = "",
+    capture: str = "",
 ) -> str:
-    return json.dumps(
-        {
-            "command": command,
-            "resolution": resolution,
-            "sink": sink,
-            "audio": audio,
-            "tray": tray,
-            "verbose": verbose,
-            "port": port,
-            "encoder": encoder,
-        },
-        indent=2,
-    ) + "\n"
+    body: dict[str, object] = {
+        "command": command,
+        "resolution": resolution,
+        "sink": sink,
+        "audio": audio,
+        "tray": tray,
+        "verbose": verbose,
+        "port": port,
+        "encoder": encoder,
+    }
+    if desktop:
+        body["desktop"] = desktop
+    if capture:
+        body["capture"] = capture
+    return json.dumps(body, indent=2) + "\n"
 
 
 def write_instance(
@@ -166,16 +188,20 @@ def write_instance(
     key: Path | None = None,
     port: int = BASE_PORT,
     encoder: str = "vaapi",
+    desktop: str = "",
+    capture: str = "",
 ) -> None:
     validate_name(name)
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "sunshine.conf").write_text(
-        sunshine_conf(directory, name, cert, key, port, encoder),
+        sunshine_conf(directory, name, cert, key, port, encoder, capture),
         encoding="utf-8",
     )
     (directory / "apps.json").write_text(apps_document(name), encoding="utf-8")
     (directory / "meta.json").write_text(
-        meta_document(command, resolution, sink, audio, tray, verbose, port, encoder),
+        meta_document(
+            command, resolution, sink, audio, tray, verbose, port, encoder, desktop, capture
+        ),
         encoding="utf-8",
     )
 

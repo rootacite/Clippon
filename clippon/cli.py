@@ -13,6 +13,10 @@ def main(argv: list[str] | None = None) -> int:
     if argv is None:
         argv = sys.argv[1:]
     setup_logging(False)
+    if argv and argv[0] == "desktop":
+        from clippon.desktop import main as desktop_main
+
+        return desktop_main(argv[1:])
     try:
         cfg = parse_args(argv)
     except ClipponError as exc:

@@ -107,17 +107,33 @@ def managed_env(vhid_shim: Path | None = None, tag: str = "") -> dict[str, str]:
     return env
 
 
+# A desktop session captures the compositor the user named and hears that
+# session's PipeWire. Anything that would point Sunshine at a private audio
+# instance, or at X11, is dropped so the default stack and the Wayland socket
+# are what it finds.
+_HOST_DESKTOP_DROP = (
+    "PULSE_SERVER",
+    "PIPEWIRE_RUNTIME_DIR",
+    "PIPEWIRE_REMOTE",
+    "DISPLAY",
+)
+
+
 def sunshine_command(
     plan: TrayPlan,
     socket_name: str,
     audio_env: dict[str, str],
     config_file: Path | None = None,
     extra_env: dict[str, str] | None = None,
+    host_desktop: bool = False,
 ) -> tuple[list[str], dict[str, str]]:
     env = os_env()
     env.update(audio_env)
     if extra_env:
         env.update(extra_env)
+    if host_desktop:
+        for key in _HOST_DESKTOP_DROP:
+            env.pop(key, None)
     env["WAYLAND_DISPLAY"] = socket_name
     argv = ["sunshine"]
     # A path with no '=' is the config file. system_tray=disabled stays a setting.
@@ -134,9 +150,12 @@ def start_sunshine(
     log_file: object,
     config_file: Path | None = None,
     extra_env: dict[str, str] | None = None,
+    host_desktop: bool = False,
 ) -> subprocess.Popen[bytes]:
     """Foreground mode: Sunshine runs as our child, on the host network."""
-    argv, env = sunshine_command(plan, socket_name, audio_env, config_file, extra_env)
+    argv, env = sunshine_command(
+        plan, socket_name, audio_env, config_file, extra_env, host_desktop
+    )
     return subprocess.Popen(
         argv,
         env=env,
@@ -153,6 +172,7 @@ def start_sunshine_in_netns(
     instance: str,
     config_file: Path | None = None,
     extra_env: dict[str, str] | None = None,
+    host_desktop: bool = False,
 ) -> RemoteProcess:
     """Managed mode: the helper runs Sunshine inside the instance's netns.
 
@@ -160,7 +180,9 @@ def start_sunshine_in_netns(
     netlink group that only init_net has, so a compositor inside the netns
     never sees the virtual input Sunshine creates after it started.
     """
-    argv, env = sunshine_command(plan, socket_name, audio_env, config_file, extra_env)
+    argv, env = sunshine_command(
+        plan, socket_name, audio_env, config_file, extra_env, host_desktop
+    )
     response = helper_call(
         {
             "op": "spawn-netns",

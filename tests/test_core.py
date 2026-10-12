@@ -298,8 +298,11 @@ class SeatTests(unittest.TestCase):
         helper = Path(__file__).resolve().parent.parent / "assets" / "clippon-seat-tag"
         with tempfile.TemporaryDirectory() as directory:
             sysfs = Path(directory)
-            for kernel, name in (("event9", "libvirtualhid Keyboard@desk"),
-                                 ("event10", "libvirtualhid Mouse")):
+            for kernel, name in (
+                ("event9", "libvirtualhid Keyboard@desk"),
+                ("event10", "libvirtualhid Mouse"),
+                ("event11", "libvirtualhid Keyboard@host"),
+            ):
                 (sysfs / kernel / "device").mkdir(parents=True)
                 (sysfs / kernel / "device" / "name").write_text(name, encoding="utf-8")
             env = dict(os.environ, CLIPPON_SYSFS=str(sysfs))
@@ -309,12 +312,25 @@ class SeatTests(unittest.TestCase):
             plain = subprocess.run(
                 [str(helper), "event10"], env=env, capture_output=True, text=True, check=True
             )
+            host = subprocess.run(
+                [str(helper), "event11"], env=env, capture_output=True, text=True, check=True
+            )
             unknown = subprocess.run(
                 [str(helper), "event99"], env=env, capture_output=True, text=True, check=True
             )
-        self.assertEqual(tagged.stdout.strip(), "ID_SEAT=seat-cage-desk")
-        self.assertEqual(plain.stdout.strip(), "ID_SEAT=seat-cage")
-        self.assertEqual(unknown.stdout.strip(), "ID_SEAT=seat-cage")
+        self.assertEqual(
+            tagged.stdout.splitlines(),
+            ["ID_SEAT=seat-cage-desk", "WL_OUTPUT=HEADLESS-1"],
+        )
+        self.assertEqual(
+            plain.stdout.splitlines(),
+            ["ID_SEAT=seat-cage", "WL_OUTPUT=HEADLESS-1"],
+        )
+        self.assertEqual(host.stdout.splitlines(), ["ID_SEAT=seat0"])
+        self.assertEqual(
+            unknown.stdout.splitlines(),
+            ["ID_SEAT=seat-cage", "WL_OUTPUT=HEADLESS-1"],
+        )
 
 
 class FatalLineTests(unittest.TestCase):
@@ -346,6 +362,8 @@ class InstanceLayoutTests(unittest.TestCase):
             validate_name("Desk")
         with self.assertRaises(ValueError):
             validate_name("this-name-is-too-long")
+        with self.assertRaises(ValueError):
+            validate_name("host")
         with self.assertRaises(ClipponError):
             parse_args(["--instance", "Nope", "true"], environ={"HOME": "/home/me"})
 
@@ -825,6 +843,16 @@ class SpawnCommandTests(unittest.TestCase):
         self.assertIn("--verbose", argv)
         self.assertEqual(argv[-6:], ["--res", "1920x1080", "--", "kitty", "-e", "sh"])
 
+    def test_desktop_child_names_the_socket_and_skips_cage(self) -> None:
+        from clippon.daemon import clippon_desktop_argv
+
+        argv = clippon_desktop_argv("wayland-0", True)
+        self.assertIn("--instance", argv)
+        self.assertEqual(argv[argv.index("--instance") + 1], "desktop")
+        self.assertEqual(argv[argv.index("--desktop") + 1], "wayland-0")
+        self.assertNotIn("--", argv)
+        self.assertIn("--verbose", argv)
+
     def test_managed_sunshine_env_keeps_sunshine_off_the_system_bus(self) -> None:
         env = managed_env()
         self.assertTrue(env["DBUS_SYSTEM_BUS_ADDRESS"].startswith("unix:path="))
@@ -1213,6 +1241,146 @@ class ArtworkTests(unittest.TestCase):
         self.assertIsNone(box_art_request("/appasset?appid=none&AssetType=2"))
         self.assertIsNone(box_art_request("/appasset?AssetType=2"))
         self.assertIsNone(box_art_request("/applist"))
+
+
+class DesktopCommandTests(unittest.TestCase):
+    def test_on_and_off_are_daemon_requests(self) -> None:
+        from clippon.desktop import parse_desktop
+
+        on = parse_desktop(["on", "--encoder", "soft", "wayland-1"])
+        self.assertEqual(on["op"], "desktop-on")
+        self.assertEqual(on["display"], "wayland-1")
+        self.assertEqual(on["encoder"], "soft")
+        self.assertFalse(on["verbose"])
+        off = parse_desktop(["off"])
+        self.assertEqual(off, {"op": "desktop-off"})
+        for argv in (["on"], ["on", "wayland-0", "wayland-1"], ["on", "/tmp/wayland-0"], ["off", "now"]):
+            with self.assertRaises(ClipponError):
+                parse_desktop(argv)
+
+    def test_kwin_is_the_only_compositor_that_selects_kwin_capture(self) -> None:
+        from clippon.desktop import capture_for_comm, socket_comm
+
+        self.assertEqual(capture_for_comm("kwin_wayland"), "kwin")
+        self.assertEqual(capture_for_comm("kwin_wayland_wrapper"), "kwin")
+        self.assertEqual(capture_for_comm("sway"), "wlr")
+        self.assertEqual(capture_for_comm(""), "wlr")
+        self.assertEqual(socket_comm(Path("/run/user/1000"), "wayland-0", ""), "")
+
+    def test_the_socket_owner_comm_is_read_from_proc(self) -> None:
+        from clippon.desktop import socket_comm
+
+        me = os.getpid()
+        table = f"u_str LISTEN 0 0 /run/user/1000/wayland-2 1 users:((\"python\",pid={me},fd=3))\n"
+        comm = Path(f"/proc/{me}/comm").read_text(encoding="utf-8").strip()
+        self.assertEqual(socket_comm(Path("/run/user/1000"), "wayland-2", table), comm)
+        self.assertEqual(socket_comm(Path("/run/user/1000"), "wayland-9", table), "")
+
+    def test_list_shows_the_socket_instead_of_a_program(self) -> None:
+        from clippon.daemon import listed_command
+
+        self.assertEqual(
+            listed_command({"command": ["desktop"], "desktop": "wayland-0"}),
+            ["desktop", "wayland-0"],
+        )
+        self.assertEqual(listed_command({"command": ["kitty"]}), ["kitty"])
+
+    def test_desktop_config_is_the_named_socket_and_not_a_command(self) -> None:
+        cfg = parse_args(
+            ["--instance", "desktop", "--desktop", "wayland-0"],
+            environ={"HOME": "/home/me", "XDG_RUNTIME_DIR": "/run/user/1"},
+        )
+        self.assertEqual(cfg.desktop, "wayland-0")
+        self.assertEqual(cfg.command, ())
+        with self.assertRaises(ClipponError):
+            parse_args(["--desktop", "wayland-0"], environ={"HOME": "/home/me"})
+        with self.assertRaises(ClipponError):
+            parse_args(
+                ["--instance", "desktop", "--desktop", "wayland-0", "--", "kitty"],
+                environ={"HOME": "/home/me"},
+            )
+
+    def test_desktop_sunshine_drops_the_private_audio_socket_and_x11(self) -> None:
+        from clippon.sunshine import TrayPlan, sunshine_command
+
+        plan = TrayPlan((), "kept", False)
+        with mock.patch.dict(
+            os.environ,
+            {
+                "PULSE_SERVER": "unix:/tmp/private",
+                "PIPEWIRE_RUNTIME_DIR": "/tmp/cage-audio",
+                "DISPLAY": ":0",
+                "WAYLAND_DISPLAY": "wayland-9",
+            },
+        ):
+            _argv, env = sunshine_command(plan, "wayland-0", {"PULSE_SERVER": "unix:/tmp/from-audio"}, host_desktop=True)
+        self.assertEqual(env["WAYLAND_DISPLAY"], "wayland-0")
+        self.assertNotIn("PULSE_SERVER", env)
+        self.assertNotIn("PIPEWIRE_RUNTIME_DIR", env)
+        self.assertNotIn("DISPLAY", env)
+
+    def test_desktop_session_tags_input_for_the_host_seat(self) -> None:
+        from dataclasses import replace
+
+        from clippon.session import Session
+
+        with tempfile.TemporaryDirectory() as directory:
+            shim = Path(directory) / "libclippon_vhid_name.so"
+            shim.write_bytes(b"")
+            cfg = replace(
+                parse_args(
+                    ["--instance", "desktop", "--desktop", "wayland-1"],
+                    environ={"HOME": "/home/me", "XDG_RUNTIME_DIR": "/run/user/1"},
+                ),
+                vhid_shim=shim,
+            )
+            env = Session(cfg)._sunshine_env()
+        self.assertEqual(env["CLIPPON_VHID_TAG"], "@host")
+
+    def test_desktop_sunshine_conf_selects_the_wayland_backend(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_instance(
+                root,
+                "desktop",
+                ["desktop"],
+                "",
+                "",
+                "disabled",
+                "disabled",
+                False,
+                desktop="wayland-0",
+                capture="kwin",
+            )
+            text = (root / "sunshine.conf").read_text(encoding="utf-8")
+            meta = json_apps(root / "meta.json")
+        self.assertIn("capture = kwin\n", text)
+        self.assertNotIn("audio_sink", text)
+        self.assertEqual(meta["desktop"], "wayland-0")
+        self.assertEqual(meta["capture"], "kwin")
+
+    def test_start_refuses_the_reserved_desktop_name(self) -> None:
+        with self.assertRaises(ClipponError):
+            parse_ctl(["start", "desktop", "--", "kitty"], environ={"HOME": "/home/me"})
+        with self.assertRaises(ClipponError):
+            parse_ctl(["start", "host", "--", "kitty"], environ={"HOME": "/home/me"})
+
+    def test_a_stale_udev_rule_is_reported(self) -> None:
+        from clippon.desktop import seat_routing_warnings
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            rule = root / "99-sunshine-cage.rules"
+            helper = root / "clippon-seat-tag"
+            rule.write_text(
+                'IMPORT{program}="/usr/local/libexec/clippon-seat-tag %k", ENV{WL_OUTPUT}="HEADLESS-1"\n',
+                encoding="utf-8",
+            )
+            helper.write_text("ID_SEAT=seat-cage\n", encoding="utf-8")
+            warnings = seat_routing_warnings(rule, helper)
+        self.assertEqual(len(warnings), 2)
+        self.assertTrue(any("HEADLESS-1" in item for item in warnings))
+        self.assertTrue(any("seat0" in item for item in warnings))
 
 
 class VersionTests(unittest.TestCase):

@@ -23,7 +23,7 @@ from clippon.cage import (
     wayland_names,
 )
 from clippon.config import ClipponError, Config
-from clippon.instance import instance_dir, instance_seat, state_home
+from clippon.instance import HOST_VHID_TAG, instance_dir, instance_seat, state_home
 from clippon.log import add_log_file, block, debug, error, note, warn
 from clippon.preflight import check
 from clippon.proc import RemoteProcess, kill, reap, shell_status, signal_group, terminate, wait_gone
@@ -54,6 +54,8 @@ class Session:
         try:
             self._open_logs()
             check(self.cfg)
+            if self.cfg.desktop:
+                return self._run_desktop()
             audio_env, audio_state = self._start_audio()
             socket_name = self._start_cage(audio_env)
             plan = self._start_sunshine(socket_name, audio_env)
@@ -76,6 +78,10 @@ class Session:
         code = 128 + signum
         if self._cleaning:
             self._force_kill()
+            raise SystemExit(code)
+        if self.cfg.desktop:
+            if self.sun is not None and self.sun.poll() is None:
+                terminate(self.sun.pid)
             raise SystemExit(code)
         if self.cage is not None and self.cage.poll() is None:
             terminate(self.cage.pid)
@@ -115,6 +121,20 @@ class Session:
             return {}, "failed"
         note("audio", "ready")
         return audio.child_env(), "private"
+
+    def _run_desktop(self) -> int:
+        """Capture one existing compositor. No cage, no private audio."""
+        socket_path = self.cfg.runtime_dir / self.cfg.desktop
+        if not socket_path.is_socket():
+            raise ClipponError(f"{socket_path} is not a Wayland socket")
+        note("audio", "using the session audio stack")
+        note("seat", "virtual input tagged %s, read by seat0", HOST_VHID_TAG)
+        plan = self._start_sunshine(self.cfg.desktop, {})
+        self._warn_if_sunshine_unhappy()
+        self._announce_desktop(plan)
+        status = self._wait_for_sunshine()
+        note("sun", "exited (status %s), desktop off", status)
+        return status
 
     def _start_cage(self, audio_env: dict[str, str]) -> str:
         before = set(wayland_names(self.cfg.runtime_dir))
@@ -187,6 +207,7 @@ class Session:
                     self.cfg.instance,
                     config_file=self._sunshine_config(),
                     extra_env=self._sunshine_env(),
+                    host_desktop=bool(self.cfg.desktop),
                 )
             else:
                 self.sun = start_sunshine(
@@ -196,6 +217,7 @@ class Session:
                     self._handles["sunshine"],
                     config_file=self._sunshine_config(),
                     extra_env=self._sunshine_env(),
+                    host_desktop=bool(self.cfg.desktop),
                 )
         except (OSError, ClipponError) as exc:
             raise ClipponError(f"cannot start sunshine: {exc}") from exc
@@ -243,6 +265,25 @@ class Session:
         rows.append(f"         {self._log_paths['sunshine']}")
         rows.append(f"stop     Ctrl-C  (or kill {self.cage.pid})")
         block("ready\n" + "\n".join(rows))
+
+    def _announce_desktop(self, plan: TrayPlan) -> None:
+        assert self.sun is not None
+        rows = [
+            f"desktop  {self.cfg.desktop}",
+            f"instance {self.cfg.instance}",
+            f"sunshine {self.sun.pid}",
+            "input    seat0",
+            "audio    session stack",
+            f"tray     {plan.note}",
+            f"logs     {self._log_paths['sunshine']}",
+            "stop     clippon desktop off",
+        ]
+        block("ready\n" + "\n".join(rows))
+
+    def _wait_for_sunshine(self) -> int:
+        assert self.sun is not None
+        code = self.sun.wait()
+        return shell_status(code)
 
     def _wait_for_cage(self) -> int:
         assert self.cage is not None
@@ -295,7 +336,8 @@ class Session:
     def _sunshine_env(self) -> dict[str, str]:
         if not self.cfg.instance:
             return {}
-        return managed_env(self.cfg.vhid_shim, f"@{self.cfg.instance}")
+        tag = HOST_VHID_TAG if self.cfg.desktop else f"@{self.cfg.instance}"
+        return managed_env(self.cfg.vhid_shim, tag)
 
     def _stop_sunshine(self) -> None:
         if self.sun is None:

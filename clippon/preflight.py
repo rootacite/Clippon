@@ -6,6 +6,7 @@ import shutil
 import subprocess
 
 from clippon.config import Config, ClipponError
+from clippon.desktop import seat_routing_warnings
 from clippon.log import warn
 
 _REQUIRED = ("cage", "sunshine", "env", "sh")
@@ -18,6 +19,9 @@ def _have(name: str) -> bool:
 def check(cfg: Config) -> None:
     if not cfg.runtime_dir.is_dir():
         raise ClipponError(f"XDG_RUNTIME_DIR={cfg.runtime_dir} is not a directory")
+    if cfg.desktop:
+        _check_desktop(cfg)
+        return
 
     missing = [name for name in _REQUIRED if not _have(name)]
     if missing:
@@ -59,6 +63,21 @@ def check(cfg: Config) -> None:
         warn("cage", "wlr-randr is not in PATH; the requested mode will not be applied")
     if not _have("ss"):
         warn("cage", "ss is not in PATH; the Wayland socket will be found by directory diff")
+
+
+def _check_desktop(cfg: Config) -> None:
+    """The host compositor is the display. Cage and its seat shim are not involved."""
+    if not _have("sunshine"):
+        raise ClipponError("sunshine is not in PATH")
+    socket = cfg.runtime_dir / cfg.desktop
+    if not socket.is_socket():
+        raise ClipponError(f"{socket} is not a Wayland socket")
+    if not cfg.vhid_shim.is_file():
+        raise ClipponError(
+            f"{cfg.vhid_shim} is missing; desktop input cannot be tagged onto seat0"
+        )
+    for message in seat_routing_warnings(cfg.udev_rule):
+        warn("seat", "%s", message)
 
 
 def os_readable(path: object) -> bool:
