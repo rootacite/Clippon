@@ -272,27 +272,48 @@ Artemis 的多点触控模式把手指发给主机的触摸通道，不移动鼠
 
 `clipponctl start --quick` 可以不写会话名。名字是命令的可执行文件名，`/usr/bin/dolphin` 得到 `dolphin`，`wlc /path/to/game.exe` 得到 `wlc`。选项前面若写了名字，用那个名字。分辨率、环境变量和编码器来自 `${XDG_CONFIG_HOME:-~/.config}/clippon/quick.json`；没有这个文件时用 `--res 1920x1080@120Hz`、`GTK_IM_MODULE`、`QT_IM_MODULE`、`XMODIFIERS=@im=fcitx`、`SDL_IM_MODULE` 四条 fcitx 变量，以及 `--encoder vaapi`。同一条命令上的 `--res`、`--env`、`--encoder` 只覆盖这一次。`clipponctl set-quick` 不带参数时打印预设；带参数时只改写到的那一项，其中出现的 `--env` 替换整组环境变量。这条命令只读写配置文件，不经过 `clippond`。
 
+### 十八、VA-API 码率控制 `--rc`
+
+`clipponctl start`、`--quick` 预设、`clipponctl set-quick` 以及 `clipponctl desktop on` 均支持 `--rc cbr|vbr`（默认 `cbr`），通过 `sunshine_rc` 校验后写入实例的 `sunshine.conf`（`vaapi_rc = cbr` 或 `vaapi_rc = vbr`）与 `meta.json`。`vulkan` 与 `software` 编码器忽略该项。
+
+### 十九、桌面模式改用独立 KWin 虚拟屏幕
+
+此前 `clipponctl desktop on WAYLAND` 直接捕获用户坐着的主屏幕且要求手动指定 Wayland socket。现在改造成在触发 `desktop on` 时创建一个独立的 KWin 虚拟输出，全程不碰也不改动物理主屏：
+
+- **原生 Wayland 虚拟屏辅助程序**：新增 `assets/zkde-screencast-unstable-v1.xml` 与 `assets/virtual_monitor.c`，仅链接 `wayland-client` 直接向 KWin 请求 `stream_virtual_output_with_description` / `stream_virtual_output`（不经过 `krfb-virtualmonitor`，避免一起拉起 VNC），就绪后输出 `READY output=<name> node=<id>`，并通过 `signalfd` 与 `PR_SET_PDEATHSIG` 保证父进程或自身退出时关闭流并回收虚拟输出。`install-daemon.py` 将其编译安装至 `/usr/local/libexec/clippon-virtual-monitor`，并写入 `/usr/share/applications/clippon-virtual-monitor.desktop`（声明 `X-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1`）。
+- **自动探测与模式协商**：`clipponctl desktop on [--res AxB[@C[Hz]]] [WAYLAND]` 中的 `WAYLAND` 改为可选，`discover_wayland_display` 依次从 `systemctl --user show-environment`、进程环境与 `ss -xlp`（过滤 `cage`，识别 `kwin_*`）自动定位宿主 KWin socket。`clippon/virtual_monitor.py` 通过 `kscreen-doctor -j` 读取当前启用的物理主屏（跳过 `Virtual-*`）作为默认分辨率与刷新率；若传入 `--res` 则仅针对新建虚拟输出执行 `kscreen-doctor output.<name>.mode.<id>` 或 `addCustomMode`，从不操作物理显示器。
+- **定向捕获与生命周期**：`sunshine.conf` 写入 `capture = kwin` 与 `output_name = <虚拟输出名>`，`Session._cleanup()` 确保先停 Sunshine 再停 `clippon-virtual-monitor`，`clippon-net` 通过 `CLIPPON_VMON_INSTANCE` 清理孤儿进程。另外修复了 `clippon/net_helper.py` 中 `alive()` 对 `PermissionError` 的处理（`clippon-net` 刚拉起 `setpriv` 尚未降权时，用户态 `os.kill(pid, 0)` 会遇到 `EPERM`，不应误判为已退出）。
+- **实机验证**：在 `wayland-1`（主屏 `HDMI-A-1` 为 `2560x1440@144`，`priority 1`）上实测 `clipponctl desktop on`（自动创建 `Virtual-clippon` `2560x1440@143.91Hz`）与 `clipponctl desktop on --res 1920x1080@120Hz`（创建 `Virtual-clippon` `1920x1080@119.88Hz`），`kscreen-doctor -o` 与 Sunshine 日志均确认 `[kwingrab] Screencasting output name Virtual-clippon` 且 `HDMI-A-1` 全程未受任何影响；`clipponctl desktop off` 后虚拟输出干净消失。
+
+### 二十、移除前台/单实例模式并合并安装脚本
+
+移除已经过时的宿主网络前台模式（`clippon -- <command>` 与 `install.py`）：
+
+- 删除 `install.py`，将其 Arch 官方依赖列表（`OFFICIAL_PACKAGES`）及 AUR 安装 `sunshine-beta-bin` 的逻辑完整迁入 `install-daemon.py`；`link_user_launchers` 还会清理指向本仓库 `bin/clippon` 的旧版 `~/.local/bin/clippon` 软链接。
+- 移除 `clippon/sunshine.py` 的 `start_sunshine()`，收窄 `clippon/session.py`、`clippon/preflight.py`、`clippon/audio.py`、`clippon/config.py` 与 `clippon/cli.py`，强制所有会话通过 `--instance`（由 `clippond` / `clippon-net` 托管）运行，直接运行 `./bin/clippon -- <cmd>` 返回退出码 2 并提示改用 `clipponctl`。
+- 更新 `pyproject.toml` 脚本入口为 `clipponctl` 与 `clippond`，并同步更新 `README.md` 与单元测试。
+
 ## 当前状态
 
-- `clippon-net` 与 `clippond` 都在运行（`clippon-net` 与 `clippond` 各重启过一次以加载本次改动）。
-- 目前没有正在运行的实例；验证用的两个临时客户端（`/tmp/ml-a`、`/tmp/ml-b`）与它们的证书已经删掉，`clients.json` 复原成原来的 10 条。
+- `clippon-net` 与 `clippond` 都在运行（`install-daemon.py` 部署并各自重启后均为 `active`）。
+- 目前没有正在运行的实例；`desktop on` / `desktop off` 实机验证已清理恢复。
 - 网关在另一台机器的 Moonlight 上表现为一台主机，应用列表里每个实例一条；两台局域网设备加一个本机客户端可以同时各串一路（见十四）。
 - 版本 `0.1.0`（`pyproject.toml` 与 `clippon/__init__.py`），对应 tag `v0.1.0`。
 - 封面是这个实例的实时截图（见十二）；客户端把封面缓存到磁盘，旧客户端要清一次缓存。
-- 单元测试 74 项通过。
+- 单元测试 105 项通过。
 
 ## 目录
 
 ```text
-README.md   面向使用者的说明：这有什么用、原理、安装与命令
-assets/     C 垫片源码与 udev 规则
-bin/        clippon、clippond、clippon-net、clipponctl 启动器
-clippon/    包本体
-docs/       文档
-tests/      单元测试
-install.py           依赖安装（Arch）
-install-daemon.py    安装 helper 与两个 systemd 单元
-clipponctl.py        仓库根目录的 ctl 入口
+README.md          面向使用者的说明：这有什么用、原理、安装与命令
+assets/            C 垫片源码、KWin 虚拟屏辅助程序及协议、udev 规则与 tag 助手
+bin/               clippon（内部会话入口）、clippond、clippon-net、clipponctl 启动器
+clippon/           包本体
+docs/              文档
+tests/             单元测试
+install-daemon.py  Arch 依赖、Sunshine（AUR）、垫片、虚拟屏助手与守护进程安装脚本
+clipponctl.py      仓库根目录的 ctl 入口
+benchmark.py       GPU 并发硬件编码基准测试脚本
 ```
 
 ## 相关文档
