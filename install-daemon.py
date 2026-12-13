@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Install the Arch user daemon and the root network helper.
+"""Install Clippon's Arch Linux dependencies, shims, virtual monitor, and daemons.
 
-The user service is clippond. The system service is clippon-net: it creates
-one network namespace per instance and DNATs the host GameStream ports onto
-the instance clipponctl has exposed. Starting clippon-net sets
-net.ipv4.ip_forward to 1. The foreground `clippon` command is unchanged.
+Official packages come from pacman and Sunshine comes from the AUR
+(`sunshine-beta-bin` via yay or paru) when missing. The user service is
+clippond and the system service is clippon-net: it creates one network
+namespace per instance and DNATs the host GameStream ports onto the requested
+sessions. Starting clippon-net sets net.ipv4.ip_forward to 1.
 
 Nothing here is distro-agnostic on purpose. Other systems are rejected up front.
 """
@@ -28,7 +29,30 @@ from clippon.config import SHIM_PATH, UDEV_RULE_PATH, VHID_SHIM_PATH, VIRTUAL_MO
 from clippon.log import error, note, setup_logging, warn
 from clippon.units import system_unit, user_unit
 from clippon.virtual_monitor import SYSTEM_DESKTOP_FILE, desktop_entry_text
-from install import InstallError, arch_name, as_root, as_user, run, user_home
+
+OFFICIAL_PACKAGES = (
+    "cage",
+    "grim",
+    "wlr-randr",
+    "pipewire",
+    "pipewire-pulse",
+    "wireplumber",
+    "seatd",
+    "iproute2",
+    "dbus",
+    "gcc",
+    "procps-ng",
+    "python",
+    "python-cryptography",
+    "python-pyopenssl",
+    "python-pillow",
+    "git",
+    "base-devel",
+    "nftables",
+    "iptables",
+    "wayland",
+)
+AUR_PACKAGE = "sunshine-beta-bin"
 
 ADDR_SOURCE = ROOT / "assets" / "sunshine_addr.c"
 ADDR_INSTALL = Path("/usr/local/lib/libsunshine_addr.so")
@@ -56,12 +80,17 @@ CTL = ROOT / "bin" / "clipponctl"
 HELP = """\
 Usage: install-daemon.py [--dry-run]
 
-Install clippon-net (system) and clippond (systemd --user), and the
-getsockname shim Sunshine needs inside a network namespace.
+Install Arch Linux dependencies, Sunshine (AUR if needed), shims, the KWin
+virtual monitor helper, udev rules, clippon-net (system) and clippond
+(systemd --user).
 
   --dry-run   print the commands and stop before changing the system
   -h, --help  show this help and exit
 """
+
+
+class InstallError(Exception):
+    pass
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -105,8 +134,86 @@ def install(dry_run: bool) -> None:
     if dry_run:
         note("inst", "dry-run, nothing was changed")
         return
-    note("inst", "clippon-net and clippond are enabled")
-    note("inst", "next: clipponctl start NAME -- <command>")
+    summary()
+
+
+def arch_name() -> str:
+    path = Path("/etc/os-release")
+    if not path.is_file():
+        raise InstallError("only Arch Linux is supported (/etc/os-release is missing)")
+    data: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        data[key] = value.strip().strip('"')
+    ident = data.get("ID", "")
+    like = data.get("ID_LIKE", "").split()
+    if ident != "arch" and "arch" not in like:
+        raise InstallError(
+            f"only Arch Linux is supported (detected ID={ident or 'unknown'})"
+        )
+    return data.get("PRETTY_NAME") or ident
+
+
+def package_installed(name: str) -> bool:
+    proc = subprocess.run(
+        ["pacman", "-Q", name],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return proc.returncode == 0
+
+
+def aur_helper() -> str:
+    for name in ("yay", "paru"):
+        if shutil.which(name):
+            return name
+    raise InstallError(
+        f"sunshine is not installed and neither yay nor paru is on PATH; "
+        f"install {AUR_PACKAGE} or an AUR helper, then re-run"
+    )
+
+
+def as_root(cmd: list[str]) -> list[str]:
+    if os.geteuid() == 0:
+        return cmd
+    if shutil.which("sudo") is None:
+        raise InstallError("sudo is required to install system packages and files")
+    return ["sudo", *cmd]
+
+
+def as_user(cmd: list[str]) -> list[str]:
+    """AUR helpers and user tools must run as a normal user."""
+    if os.geteuid() != 0:
+        return cmd
+    user = os.environ.get("SUDO_USER", "")
+    if not user or user == "root":
+        raise InstallError(
+            "user commands have to run as a normal user; re-run install-daemon.py from that user"
+        )
+    if shutil.which("runuser") is None:
+        raise InstallError("runuser is required to drop root before running user commands")
+    return ["runuser", "-u", user, "--", *cmd]
+
+
+def run(cmd: list[str], *, dry_run: bool) -> None:
+    note("inst", "$ %s", shlex.join(cmd))
+    if dry_run:
+        return
+    proc = subprocess.run(cmd, check=False)
+    if proc.returncode != 0:
+        raise InstallError(f"command failed ({proc.returncode}): {shlex.join(cmd)}")
+
+
+def user_home() -> Path:
+    """Home of the invoking user, including when install-daemon.py was started with sudo."""
+    if os.geteuid() == 0:
+        user = os.environ.get("SUDO_USER", "")
+        if user and user != "root":
+            return Path(pwd.getpwnam(user).pw_dir)
+    return Path.home()
 
 
 def target_account() -> pwd.struct_passwd:
@@ -124,32 +231,34 @@ def target_account() -> pwd.struct_passwd:
 
 
 def ensure_tools(dry_run: bool) -> None:
-    missing: list[str] = []
-    if shutil.which("nft") is None:
-        missing.append("nftables")
-    if shutil.which("iptables") is None:
-        missing.append("iptables")
-    if shutil.which("gcc") is None:
-        missing.append("gcc")
-    if shutil.which("wayland-scanner") is None:
-        missing.append("wayland")
-    # The gateway screenshots each instance for its box art.
-    if shutil.which("grim") is None:
-        missing.append("grim")
-    if not _has_cryptography():
+    missing = [name for name in OFFICIAL_PACKAGES if not package_installed(name)]
+    if not _has_cryptography() and "python-cryptography" not in missing:
         missing.append("python-cryptography")
-    if not _has_module("OpenSSL"):
+    if not _has_module("OpenSSL") and "python-pyopenssl" not in missing:
         missing.append("python-pyopenssl")
-    if not _has_module("PIL"):
+    if not _has_module("PIL") and "python-pillow" not in missing:
         missing.append("python-pillow")
-    for binary in ("ip", "nsenter", "setpriv", "sysctl", "openssl"):
-        if shutil.which(binary) is None:
-            raise InstallError(f"{binary} is not on PATH")
-    if not missing:
-        note("inst", "nft, iptables, gcc, wayland-scanner, grim, cryptography, pyOpenSSL and Pillow present")
-        return
-    note("inst", "pacman will install %s", ", ".join(missing))
-    run(as_root(["pacman", "-S", "--needed", "--noconfirm", *missing]), dry_run=dry_run)
+
+    if missing:
+        note("inst", "pacman will install %s", ", ".join(missing))
+        run(as_root(["pacman", "-S", "--needed", "--noconfirm", *missing]), dry_run=dry_run)
+    else:
+        note("inst", "official packages and Python modules already installed")
+
+    if not dry_run:
+        for binary in ("ip", "nsenter", "setpriv", "sysctl", "openssl"):
+            if shutil.which(binary) is None:
+                raise InstallError(f"{binary} is not on PATH")
+
+    if shutil.which("sunshine"):
+        note("inst", "sunshine already on PATH: %s", shutil.which("sunshine"))
+    else:
+        helper = aur_helper()
+        note("inst", "installing %s with %s", AUR_PACKAGE, helper)
+        run(
+            as_user([helper, "-S", "--needed", "--noconfirm", AUR_PACKAGE]),
+            dry_run=dry_run,
+        )
 
 
 def _has_cryptography() -> bool:
@@ -169,12 +278,7 @@ def _has_module(name: str) -> bool:
 
 
 def install_seat_shim(dry_run: bool) -> None:
-    """Build the cage-side seat shim.
-
-    install.py installs this shim as well. Repeating it here keeps the daemon
-    install self-contained, which matters because the shim reads CLIPPON_SEAT
-    and a stale copy silently puts every instance back on one seat.
-    """
+    """Build the cage-side libseat seat-name shim."""
     if not SEAT_SHIM_SOURCE.is_file():
         raise InstallError(f"shim source is missing: {SEAT_SHIM_SOURCE}")
     note("inst", "building libseat seat shim")
@@ -182,6 +286,8 @@ def install_seat_shim(dry_run: bool) -> None:
         note("inst", "$ gcc -shared -fPIC -O2 -o libseat_seat_cage.so %s", SEAT_SHIM_SOURCE)
         note("inst", "would install %s", SEAT_SHIM_INSTALL)
         return
+    if shutil.which("gcc") is None:
+        raise InstallError("gcc is not on PATH")
     with tempfile.TemporaryDirectory(prefix="clippon-seat-") as temporary:
         built = Path(temporary) / "libseat_seat_cage.so"
         run(
@@ -232,6 +338,8 @@ def install_cursor_shim(dry_run: bool) -> None:
         note("inst", "$ gcc -shared -fPIC -O2 -o libwlr_cursor_map.so %s", CURSOR_SOURCE)
         note("inst", "would install %s", CURSOR_INSTALL)
         return
+    if shutil.which("gcc") is None:
+        raise InstallError("gcc is not on PATH")
     with tempfile.TemporaryDirectory(prefix="clippon-cursor-") as temporary:
         built = Path(temporary) / "libwlr_cursor_map.so"
         run(
@@ -253,6 +361,8 @@ def install_vhid_shim(dry_run: bool) -> None:
         note("inst", "$ gcc -shared -fPIC -O2 -o libclippon_vhid_name.so %s", VHID_SOURCE)
         note("inst", "would install %s", VHID_INSTALL)
         return
+    if shutil.which("gcc") is None:
+        raise InstallError("gcc is not on PATH")
     with tempfile.TemporaryDirectory(prefix="clippon-vhid-") as temporary:
         built = Path(temporary) / "libclippon_vhid_name.so"
         run(
@@ -479,11 +589,12 @@ def user_systemctl(account: pwd.struct_passwd, args: list[str]) -> list[str]:
 
 
 def link_user_launchers(dry_run: bool) -> None:
+    home = user_home()
     for name, source, marker in (
         ("clipponctl", CTL, "clippon.ctl"),
         ("clippond", DAEMON, "clippon.daemon"),
     ):
-        dest = user_home() / ".local" / "bin" / name
+        dest = home / ".local" / "bin" / name
         note("inst", "linking %s -> %s", dest, source)
         if dry_run:
             continue
@@ -501,6 +612,59 @@ def link_user_launchers(dry_run: bool) -> None:
             f"ln -sfn {shlex.quote(str(source))} {shlex.quote(str(dest))}"
         )
         run(as_user(["sh", "-c", script]), dry_run=False)
+
+    legacy = home / ".local" / "bin" / "clippon"
+    legacy_target = ROOT / "bin" / "clippon"
+    if legacy.is_symlink():
+        try:
+            points_here = legacy.resolve() == legacy_target.resolve()
+        except OSError:
+            points_here = False
+        if points_here:
+            if dry_run:
+                note("inst", "would remove obsolete launcher %s", legacy)
+            else:
+                run(as_user(["rm", "-f", str(legacy)]), dry_run=False)
+                note("inst", "removed obsolete launcher %s", legacy)
+
+
+def summary() -> None:
+    for name in (
+        "cage",
+        "sunshine",
+        "kscreen-doctor",
+        "wlr-randr",
+        "pipewire",
+        "pipewire-pulse",
+        "wireplumber",
+    ):
+        found = shutil.which(name)
+        if found:
+            note("inst", "%-24s %s", name, found)
+        else:
+            warn("inst", "%-24s missing", name)
+    for label, path in (
+        ("seat shim", SEAT_SHIM_INSTALL),
+        ("cursor shim", CURSOR_INSTALL),
+        ("vhid shim", VHID_INSTALL),
+        ("virtual monitor", VMON_INSTALL),
+        ("desktop permission", VMON_DESKTOP_INSTALL),
+        ("seat helper", SEAT_TAG_INSTALL),
+        ("udev rule", UDEV_INSTALL),
+    ):
+        note("inst", "%-24s %s", label, path if path.is_file() else "missing")
+    bin_dir = user_home() / ".local" / "bin"
+    for name in ("clipponctl", "clippond"):
+        launcher = bin_dir / name
+        note("inst", "%-24s %s", name, launcher if launcher.exists() else "not linked")
+    if os.geteuid() != 0 and not _dir_on_path(bin_dir):
+        warn("inst", "%s is not on PATH; open a new login shell or add it", bin_dir)
+    note("inst", "clippon-net and clippond are enabled")
+    note("inst", "next: clipponctl start NAME -- <command>  or  clipponctl desktop on")
+
+
+def _dir_on_path(directory: Path) -> bool:
+    return any(Path(entry) == directory for entry in os.environ.get("PATH", "").split(os.pathsep))
 
 
 if __name__ == "__main__":

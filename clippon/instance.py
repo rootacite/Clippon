@@ -70,8 +70,7 @@ def validate_name(name: str) -> None:
 def seat_name(instance: str) -> str:
     """The libinput seat an instance's cage reads.
 
-    Empty instance means the shared seat, which is what a plain single-instance
-    run and any untagged device use.
+    Empty instance falls back to the shared seat used by untagged devices.
     """
     return f"seat-cage-{instance}" if instance else "seat-cage"
 

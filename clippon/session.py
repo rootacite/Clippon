@@ -37,7 +37,6 @@ from clippon.sunshine import (
     TrayPlan,
     fatal_lines,
     managed_env,
-    start_sunshine,
     start_sunshine_in_netns,
     tray_plan,
 )
@@ -55,7 +54,7 @@ class Session:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
         self.cage: subprocess.Popen[bytes] | None = None
-        self.sun: subprocess.Popen[bytes] | RemoteProcess | None = None
+        self.sun: RemoteProcess | None = None
         self.audio: AudioInstance | None = None
         self.vmon: VirtualMonitor | None = None
         self._cleaning = False
@@ -238,27 +237,16 @@ class Session:
         self, plan: TrayPlan, socket_name: str, audio_env: dict[str, str]
     ) -> bool:
         try:
-            if self.cfg.instance:
-                self.sun = start_sunshine_in_netns(
-                    plan,
-                    socket_name,
-                    audio_env,
-                    self._log_paths["sunshine"],
-                    self.cfg.instance,
-                    config_file=self._sunshine_config(),
-                    extra_env=self._sunshine_env(),
-                    host_desktop=bool(self.cfg.desktop),
-                )
-            else:
-                self.sun = start_sunshine(
-                    plan,
-                    socket_name,
-                    audio_env,
-                    self._handles["sunshine"],
-                    config_file=self._sunshine_config(),
-                    extra_env=self._sunshine_env(),
-                    host_desktop=bool(self.cfg.desktop),
-                )
+            self.sun = start_sunshine_in_netns(
+                plan,
+                socket_name,
+                audio_env,
+                self._log_paths["sunshine"],
+                self.cfg.instance,
+                config_file=self._sunshine_config(),
+                extra_env=self._sunshine_env(),
+                host_desktop=bool(self.cfg.desktop),
+            )
         except (OSError, ClipponError) as exc:
             raise ClipponError(f"cannot start sunshine: {exc}") from exc
         time.sleep(1.5)
@@ -287,23 +275,18 @@ class Session:
         }[audio_state]
         rows = [
             f"app      {command_text(self.cfg.command)}",
+            f"instance {self.cfg.instance}",
+            f"display  {socket_name}",
+            f"cage     {self.cage.pid}",
+            f"sunshine {self.sun.pid}",
         ]
-        if self.cfg.instance:
-            rows.append(f"instance {self.cfg.instance}")
-        rows.extend(
-            [
-                f"display  {socket_name}",
-                f"cage     {self.cage.pid}",
-                f"sunshine {self.sun.pid}",
-            ]
-        )
         if mode:
             rows.append(f"mode     {mode}")
         rows.append(f"audio    {audio_line}")
         rows.append(f"tray     {plan.note}")
         rows.append(f"logs     {self._log_paths['cage']}")
         rows.append(f"         {self._log_paths['sunshine']}")
-        rows.append(f"stop     Ctrl-C  (or kill {self.cage.pid})")
+        rows.append(f"stop     clipponctl stop {self.cfg.instance}")
         block("ready\n" + "\n".join(rows))
 
     def _announce_desktop(
@@ -385,9 +368,7 @@ class Session:
                 handle.close()
             self._handles.clear()
 
-    def _sunshine_config(self) -> Path | None:
-        if not self.cfg.instance:
-            return None
+    def _sunshine_config(self) -> Path:
         # clippond writes sunshine.conf into the instance directory. Logs land
         # there too unless STREAM_LOG_DIR points somewhere else.
         candidates = (
@@ -402,8 +383,6 @@ class Session:
         )
 
     def _sunshine_env(self) -> dict[str, str]:
-        if not self.cfg.instance:
-            return {}
         tag = HOST_VHID_TAG if self.cfg.desktop else f"@{self.cfg.instance}"
         return managed_env(self.cfg.vhid_shim, tag)
 

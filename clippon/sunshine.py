@@ -57,8 +57,8 @@ def tray_host_present() -> bool:
 def managed_tray(requested: str) -> str:
     """Daemon instances share the desktop StatusNotifier host.
 
-    auto would keep one Sunshine icon per instance. The foreground clippon
-    command still uses auto; only the manager forces the tray off.
+    auto would keep one Sunshine icon per instance, so managed instances force
+    the tray off unless explicitly enabled.
     """
     if requested == "enabled":
         return "enabled"
@@ -141,27 +141,6 @@ def sunshine_command(
         argv.append(str(config_file))
     argv.extend(plan.args)
     return argv, env
-
-
-def start_sunshine(
-    plan: TrayPlan,
-    socket_name: str,
-    audio_env: dict[str, str],
-    log_file: object,
-    config_file: Path | None = None,
-    extra_env: dict[str, str] | None = None,
-    host_desktop: bool = False,
-) -> subprocess.Popen[bytes]:
-    """Foreground mode: Sunshine runs as our child, on the host network."""
-    argv, env = sunshine_command(
-        plan, socket_name, audio_env, config_file, extra_env, host_desktop
-    )
-    return subprocess.Popen(
-        argv,
-        env=env,
-        stdout=log_file,  # type: ignore[arg-type]
-        stderr=subprocess.STDOUT,
-    )
 
 
 def start_sunshine_in_netns(

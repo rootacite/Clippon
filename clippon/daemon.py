@@ -1,8 +1,7 @@
 """User-level manager for clippon instances.
 
 clipponctl talks to this process. This process talks to the root helper
-clippon-net, which owns the network namespaces. A foreground `clippon`
-invocation does not come through here.
+clippon-net, which owns the network namespaces.
 """
 
 from __future__ import annotations

@@ -3,8 +3,8 @@
  * (seat0) keeps the physical input devices and other clippon instances keep
  * theirs.
  *
- * The name comes from CLIPPON_SEAT, set per instance by clippon. Without it the
- * shared "seat-cage" keeps single-instance setups working.
+ * The name comes from CLIPPON_SEAT, set per instance by clippon. Without it,
+ * the shared "seat-cage" fallback keeps untagged devices usable.
  *
  * build: gcc -shared -fPIC -O2 -o libseat_seat_cage.so seat_shim.c
  * use:   CLIPPON_SEAT=seat-cage-alpha LD_PRELOAD=/usr/local/lib/libseat_seat_cage.so cage ...

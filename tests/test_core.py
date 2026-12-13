@@ -86,7 +86,16 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(cfg.audio, "enabled")
         self.assertEqual(cfg.tray, "auto")
         self.assertEqual(cfg.runtime_dir, Path("/run/user/1"))
-        self.assertEqual(cfg.log_dir, Path("/home/me/.local/state/cage-sunshine"))
+        self.assertEqual(cfg.log_dir, Path("/home/me/.local/state/clippon"))
+
+    def test_foreground_mode_without_instance_is_refused(self) -> None:
+        from clippon.cli import main as cli_main
+
+        with self.assertRaises(ClipponError) as caught:
+            parse_args(["--", "kitty"], environ={"HOME": "/home/me"}, require_instance=True)
+        self.assertEqual(caught.exception.code, 2)
+        with mock.patch("sys.stderr", new=io.StringIO()):
+            self.assertEqual(cli_main(["--", "kitty"]), 2)
 
     def test_res_flag_overrides_environment_and_empty_means_default_mode(self) -> None:
         env = {"STREAM_RES": "1920x1080", "HOME": "/home/me"}
@@ -352,8 +361,8 @@ class InstanceLayoutTests(unittest.TestCase):
         self.assertEqual(cfg.log_dir, Path("/home/me/.local/state/clippon/instances/desk"))
         audio = AudioInstance(Path("/run/user/1"), "cage-sink", io.BytesIO(), name="desk")
         self.assertEqual(audio.root, Path("/run/user/1/cage-audio-desk"))
-        plain = AudioInstance(Path("/run/user/1"), "cage-sink", io.BytesIO())
-        self.assertEqual(plain.root, Path("/run/user/1/cage-audio"))
+        with self.assertRaises(ValueError):
+            AudioInstance(Path("/run/user/1"), "cage-sink", io.BytesIO(), name="")
 
     def test_name_is_short_enough_for_an_interface(self) -> None:
         validate_name("desk")
@@ -1653,6 +1662,31 @@ class VersionTests(unittest.TestCase):
         pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
         declared = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
         self.assertEqual(declared, __version__)
+
+    def test_foreground_runner_and_installer_are_removed(self) -> None:
+        import importlib.util
+
+        import clippon.sunshine as sunshine_mod
+        from clippon.preflight import check
+
+        self.assertFalse(hasattr(sunshine_mod, "start_sunshine"))
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = parse_args(
+                ["--", "kitty"],
+                environ={"HOME": directory, "XDG_RUNTIME_DIR": directory},
+            )
+            with self.assertRaises(ClipponError):
+                check(cfg)
+
+        root = Path(__file__).resolve().parents[1]
+        self.assertFalse((root / "install.py").exists())
+        spec = importlib.util.spec_from_file_location("install_daemon", root / "install-daemon.py")
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual(mod.AUR_PACKAGE, "sunshine-beta-bin")
+        for pkg in ("cage", "grim", "wlr-randr", "nftables", "iptables", "wayland"):
+            self.assertIn(pkg, mod.OFFICIAL_PACKAGES)
 
 
 def json_apps(path: Path) -> dict:

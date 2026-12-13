@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import shutil
-import subprocess
 
 from clippon.config import Config, ClipponError
 from clippon.desktop import seat_routing_warnings
@@ -20,6 +19,8 @@ def _have(name: str) -> bool:
 def check(cfg: Config) -> None:
     if not cfg.runtime_dir.is_dir():
         raise ClipponError(f"XDG_RUNTIME_DIR={cfg.runtime_dir} is not a directory")
+    if not cfg.instance:
+        raise ClipponError("instance name is required; start sessions through clipponctl")
     if cfg.desktop:
         _check_desktop(cfg)
         return
@@ -49,11 +50,7 @@ def check(cfg: Config) -> None:
                 cfg.udev_rule,
             )
 
-    # Managed instances each have a network namespace, so another host sunshine
-    # is not competing for these ports.
-    if not cfg.instance and _sunshine_running():
-        warn("sun", "another sunshine is already running; this one may fail to bind its ports")
-    if cfg.instance and not cfg.vhid_shim.is_file():
+    if not cfg.vhid_shim.is_file():
         warn(
             "sun",
             "%s is missing; every instance's devices stay on one seat",
@@ -93,10 +90,3 @@ def os_readable(path: object) -> bool:
             return True
     except OSError:
         return False
-
-
-def _sunshine_running() -> bool:
-    if not _have("pgrep"):
-        return False
-    proc = subprocess.run(["pgrep", "-x", "sunshine"], check=False, capture_output=True)
-    return proc.returncode == 0

@@ -5,10 +5,9 @@
 # The seat depends on which instance created the device: Sunshine's libevdev
 # device names get an "@<instance>" suffix from libclippon_vhid_name.so, and
 # clippon-seat-tag turns that suffix into ID_SEAT=seat-cage-<instance>. A device
-# without a suffix keeps the shared "seat-cage", which covers single-instance
-# setups and older Sunshine binaries. The suffix "@host" is the desktop
-# session: those devices are seat0, so the compositor the user is sitting at
-# reads them, and they do not get WL_OUTPUT.
+# device without a suffix falls back to the shared "seat-cage". The suffix
+# "@host" is the desktop session: those devices are seat0, so the compositor the
+# user is sitting at reads them, and they do not get WL_OUTPUT.
 #
 # The second rule repeats the seat tag on purpose: 73-seat-late.rules tags every
 # device with $env{ID_SEAT}, and it runs before this file.

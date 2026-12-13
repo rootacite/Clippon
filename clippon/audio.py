@@ -78,11 +78,12 @@ class AudioInstance:
         runtime_dir: Path,
         sink: str,
         log_file: BinaryIO,
-        name: str = "",
+        name: str,
     ) -> None:
+        if not name:
+            raise ValueError("instance name is required for private audio")
         # A named instance must not reap or reuse another instance's runtime dir.
-        folder = f"cage-audio-{name}" if name else "cage-audio"
-        self.root = runtime_dir / folder
+        self.root = runtime_dir / f"cage-audio-{name}"
         self.sink = sink
         self.log_file = log_file
         self.procs: list[subprocess.Popen[bytes]] = []

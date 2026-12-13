@@ -1,4 +1,4 @@
-"""Entry point. `python -m clippon` and the `clippon` console script both land here."""
+"""Internal session runner invoked by clippon-net on behalf of clippond."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ def main(argv: list[str] | None = None) -> int:
         error("clip", "use clipponctl desktop on [--res ...]")
         return 2
     try:
-        cfg = parse_args(argv)
+        cfg = parse_args(argv, require_instance=True)
     except ClipponError as exc:
         error("clip", "%s", exc)
         if exc.code == 2:

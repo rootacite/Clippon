@@ -30,8 +30,6 @@ Clippon keeps one machine and gives each session its own everything:
 - **Its own screen, input and sound.** Every session has a private cage compositor, its own virtual keyboard and mice, and a private PipeWire/pipewire-pulse/WirePlumber stack whose sink only that session's Sunshine can see. Two clients can therefore stream two different programs at the same time — one playing a game, the other watching a video — and each client hears only its own program, while the machine's desktop keeps its windows, its keyboard, its mouse and its speakers to itself.
 - **One shared GameStream front.** A userspace gateway running in the host namespace answers 47984 and 47989 itself. It merges the backends' application lists, so Moonlight sees one host with one Application per session, and it routes `/launch`, `/resume`, `/cancel` and the stream ports to the right backend. Each client is answered from its own session, so opening an Application does not make the other clients see a busy host. Pairing is implemented in the gateway too, so a client that has paired with the host stays paired no matter which session it opens.
 
-The foreground mode of the original shell script is still there: `clippon -- <command>` runs one session on the host network with no daemon, no namespaces and no gateway.
-
 ## How it works
 
 The picture below is the whole system. On the left is the host, on the right are the sessions, and in the middle is the root helper that connects them.
@@ -88,7 +86,7 @@ Every session runs its own `pipewire`, `pipewire-pulse` and `wireplumber` inside
 
 ## Getting started
 
-Clippon targets Arch Linux. `install.py` and `install-daemon.py` check `/etc/os-release` and refuse anything else.
+Clippon targets Arch Linux. `install-daemon.py` checks `/etc/os-release` and refuses anything else.
 
 ### Install
 
@@ -96,13 +94,10 @@ Clippon targets Arch Linux. `install.py` and `install-daemon.py` check `/etc/os-
 git clone <this repository> ~/Clippon
 cd ~/Clippon
 
-python3 install.py          # packages, seat shim, udev rule  (uses sudo)
-python3 install-daemon.py   # clippon-net (system) + clippond (user)
+python3 install-daemon.py   # packages, Sunshine (AUR if needed), shims, virtual monitor, udev, services
 ```
 
-`install.py` installs the official packages (cage, grim, wlr-randr, PipeWire, seatd, iproute2, Python with cryptography, pyOpenSSL and Pillow), builds the seat shim into `/usr/local/lib`, installs the udev rule and links `~/.local/bin/clippon`. Sunshine is not in the official repositories; when `sunshine` is not on `PATH` the script installs the AUR package `sunshine-beta-bin` with `yay` or `paru`.
-
-`install-daemon.py` builds the remaining shims (the cursor mapping and the device-name tag) and the seat-tag helper, writes `/var/lib/clippon/owner.json`, installs `/etc/systemd/system/clippon-net.service` and `~/.config/systemd/user/clippond.service`, and enables both. Run it as your own user, or through `sudo` from that user; both installers print every command and support `--dry-run`.
+`install-daemon.py` installs the official Arch packages (`cage`, `grim`, `wlr-randr`, `pipewire`, `pipewire-pulse`, `wireplumber`, `seatd`, `iproute2`, `dbus`, `gcc`, `procps-ng`, `nftables`, `iptables`, `wayland`, `git`, `base-devel`, Python with `cryptography`, `pyOpenSSL` and `Pillow`), and installs the AUR package `sunshine-beta-bin` with `yay` or `paru` when `sunshine` is not on `PATH`. It then builds and installs all shims (`/usr/local/lib/lib{seat_seat_cage,sunshine_addr,wlr_cursor_map,clippon_vhid_name}.so`), the KWin virtual monitor helper (`/usr/local/libexec/clippon-virtual-monitor` and `/usr/share/applications/clippon-virtual-monitor.desktop`), the udev helper and rule, `/var/lib/clippon/owner.json`, the systemd units (`clippon-net.service` and `clippond.service`), and links `~/.local/bin/clipponctl` and `~/.local/bin/clippond`. Run it as your own user, or through `sudo` from that user; it prints every command and supports `--dry-run`.
 
 ### Run a session
 
@@ -125,12 +120,6 @@ clipponctl start alpha --quick -- /usr/bin/dolphin
 ```
 
 预设的出厂内容是 `--res 1920x1080@120Hz`、四条 fcitx 变量（`GTK_IM_MODULE`、`QT_IM_MODULE`、`XMODIFIERS=@im=fcitx`、`SDL_IM_MODULE`）、`--encoder vaapi` 和 `--rc cbr`。同一条 `start` 上再写的 `--res`、`--env`、`--encoder`、`--rc` 只对这一次生效。`clipponctl set-quick` 不带参数时打印当前预设；带上的选项会改掉对应的那一项并保存。给出 `--env` 会换掉整组环境变量，不给则保留。配置在 `${XDG_CONFIG_HOME:-~/.config}/clippon/quick.json`，删掉这个文件就回到出厂预设。`set-quick` 不经过 `clippond`。文件名不符合 `[a-z][a-z0-9-]{0,11}` 时，把名字写在 `--quick` 前面。
-
-To run one session without the daemon, on the host network:
-
-```bash
-clippon --res 1920x1080 -- /path/to/program
-```
 
 To stream an isolated desktop virtual screen on the host KWin session without touching the physical primary display, run `desktop on`. The host KWin Wayland socket is auto-detected (or can be named explicitly), and `--res AxB[@C[Hz]]` defaults to the primary monitor's current resolution and refresh rate. Clippon creates a dedicated KWin virtual output via `zkde_screencast_unstable_v1` (without starting VNC), configures its mode, and points Sunshine exclusively at that virtual output. Client input is tagged onto seat0, and audio uses that session's PipeWire.
 
@@ -158,7 +147,6 @@ The application list then contains one entry per session, named after the sessio
 
 | Command | What it does |
 | --- | --- |
-| `clippon [--verbose] [--res AxB[@C[Hz]]] [--env K=V]... [--] <command>` | Run one session in the foreground, on the host network. |
 | `clipponctl desktop on [--verbose] [--res AxB[@C[Hz]]] [--encoder vaapi\|vulkan\|soft] [--rc cbr\|vbr] [WAYLAND]` | Create an isolated KWin virtual monitor (defaulting to the primary screen's mode and auto-detected KWin socket) and stream it as the Application `desktop`. |
 | `clipponctl desktop off` | Stop the desktop session and remove the virtual monitor. |
 | `clipponctl start NAME [--verbose] [--res ...] [--encoder vaapi\|vulkan\|soft] [--rc cbr\|vbr] [--env K=V]... [--] <command>` | Create a session in its own namespace and start it. |
@@ -174,9 +162,9 @@ The application list then contains one entry per session, named after the sessio
 | --- | --- |
 | `STREAM_RES=WxH[@R[Hz]]` | Output mode inside cage. Default `2560x1440@120Hz`; `--res ''` keeps wlroots' 1280x720. |
 | `STREAM_SINK=NAME` | Name of the private sink the application plays into. Default `cage-sink`. |
-| `STREAM_TRAY=auto\|enabled\|disabled` | Sunshine's tray. `auto` disables it when no StatusNotifier host is present, which is the usual case on a headless machine. |
+| `STREAM_TRAY=auto\|enabled\|disabled` | Sunshine's tray (`clippond` forces `disabled` unless `enabled` is requested). |
 | `STREAM_AUDIO=disabled` | Skip the private audio stack; the application then uses the host's default sink. |
-| `STREAM_LOG_DIR=DIR` | Where logs go. Default `$XDG_STATE_HOME/clippon/instances/<name>`, and `$XDG_STATE_HOME/cage-sunshine` without `--instance`. |
+| `STREAM_LOG_DIR=DIR` | Where logs go. Default `$XDG_STATE_HOME/clippon/instances/<name>`. |
 
 `--env KEY=VALUE` sets one more variable for cage and for the program it starts. It can be repeated, and it is how a session gets something the daemon's own environment does not have — input methods are the usual case:
 
@@ -213,7 +201,7 @@ A name given this way beats the same name in the daemon's environment. The sessi
 
 ## Limitations
 
-- **Arch Linux only.** The installers are Arch-specific on purpose and reject other systems.
+- **Arch Linux only.** `install-daemon.py` is Arch-specific on purpose and refuses other systems.
 - **One application per session at a time.** The session's Sunshine refuses a second launch, exactly like an ordinary host. Two clients cannot share a session either: while one is streaming it, the other's launch of that Application is refused, and its list entry is hidden until the stream ends or the session is released.
 - **A client that dies leaves its session occupied.** Sunshine's application entries have no command, so they keep reporting "running" until someone stops them. The gateway clears that on the next launch of the same Application, and `clipponctl release NAME` clears it by hand; until then the session stays hidden from other clients.
 - **Client certificates are fingerprinted, not verified.** The gateway cannot validate a self-signed certificate chain, so a client is trusted as soon as its certificate is listed in `clients.json` — which means anyone who can write that file can add a certificate of their own.
@@ -233,13 +221,12 @@ The tests cover argument parsing, the session and audio configuration, the names
 ## Code layout
 
 ```text
-bin/        clippon, clippond, clippon-net, clipponctl launchers
-assets/     the LD_PRELOAD shims, the udev rule and its tag helper
+bin/        internal runner (clippon) and user/daemon launchers (clipponctl, clippond, clippon-net)
+assets/     the LD_PRELOAD shims, KWin virtual monitor helper + protocol, udev rule and tag helper
 clippon/    the package
 docs/       work log, open issues and the design notes
 tests/      unit tests
-install.py         Arch dependencies, shims, udev rule
-install-daemon.py  root helper, user daemon and their units
+install-daemon.py  Arch dependencies, Sunshine (AUR), shims, virtual monitor, udev, services
 ```
 
 Inside `clippon/`:
@@ -261,7 +248,8 @@ pair.py        the pairing state machine
 clients.py     paired client certificates
 identity.py    the gateway's certificate and unique id
 ports.py       port arithmetic and the nftables table
-proc.py        process and /proc helpers
+virtual_monitor.py  KWin virtual output lifecycle, mode discovery, output config
+proc.py             process and /proc helpers
 ```
 
 ## Docs

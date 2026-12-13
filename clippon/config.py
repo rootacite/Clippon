@@ -27,21 +27,25 @@ _RES_RE = re.compile(
 _DISPLAY_RE = re.compile(r"wayland-[0-9]+\Z")
 
 HELP = """\
-Usage: clippon [--verbose] [--res AxB[@C[Hz]]] [--] <command> [args...]
+Usage: clippon --instance NAME [--verbose] [--res AxB[@C[Hz]]] [--] <command> [args...]
+       clippon --instance desktop --desktop WAYLAND [--verbose] [--res AxB[@C[Hz]]]
 
-Run <command> inside a headless cage compositor and start Sunshine against
-that compositor's Wayland socket. Sunshine stops when cage exits.
+Internal per-instance session runner launched by clippon-net on behalf of
+clippond. Direct foreground execution without --instance is not supported; use:
+
+  clipponctl start NAME [--res ...] -- <command> [args...]
+  clipponctl desktop on [--res ...]
 
 Options:
+  --instance NAME     per-instance config and logs, used by clippond. The
+                      process must already be inside that instance's network
+                      namespace. NAME matches [a-z][a-z0-9-]{0,11}.
   --res AxB[@C[Hz]]   output mode to set inside cage before the app starts,
                       e.g. --res 1920x1080 or --res 2560x1440@120Hz. Overrides
                       STREAM_RES; --res '' keeps wlroots' default of 1280x720.
   --env KEY=VALUE     extra environment variable for cage and the app it runs,
                       e.g. --env GTK_IM_MODULE=fcitx. Repeatable, and it
                       overrides the same name in the surrounding environment.
-  --instance NAME     per-instance config and logs, used by clippond. The
-                      process must already be inside that instance's network
-                      namespace. NAME matches [a-z][a-z0-9-]{0,11}.
   --verbose           log socket discovery and optional audio helpers
   -h, --help          show this help and exit
 
@@ -54,33 +58,11 @@ Environment:
   STREAM_SINK=NAME      name of the private audio sink the app plays into
                         (default: cage-sink)
   STREAM_TRAY=auto|enabled|disabled
-                        Sunshine's tray. On Linux Sunshine's main loop is the
-                        tray loop, so with no desktop panel (getty/tmux) it
-                        exits immediately; auto (default) disables the tray
-                        unless a StatusNotifier host is present.
+                        Sunshine's tray (daemon instances pass disabled).
   STREAM_AUDIO=disabled skip the private audio instance; the app's audio then
                         uses the host's default sink
   STREAM_LOG_DIR=DIR    log directory
-                        (default: ${XDG_STATE_HOME:-$HOME/.local/state}/cage-sunshine)
-
-Audio: the app runs against a private PipeWire/WirePlumber/PipeWire-Pulse
-instance, so its sound goes to a sink inside that instance (STREAM_SINK, before
-a session starts). Sunshine captures the virtual sink it swaps the default to,
-and none of this is visible to the host's audio stack.
-
-The main desktop virtual monitor is a clipponctl command. It does not start cage:
-
-  clipponctl desktop on [--res AxB[@C[Hz]]] [WAYLAND]
-  clipponctl desktop off
-
-WAYLAND is optional (auto-detected from the host KWin session).
-`clipponctl desktop --help` explains it. While it is on, Moonlight lists one
-Application named desktop.
-
-Examples:
-  clippon -- kitty
-  clippon --res 1920x1080 -- steam -tenfoot
-  STREAM_RES=1920x1080 clippon -- kitty
+                        (default: ${XDG_STATE_HOME:-$HOME/.local/state}/clippon/instances/<name>)
 """
 
 
@@ -139,8 +121,13 @@ def env_pair(value: str) -> tuple[str, str]:
     return key, text
 
 
-def parse_args(argv: list[str], environ: Mapping[str, str] | None = None) -> Config:
-    """Parse options the way the shell script did: they stop at the command."""
+def parse_args(
+    argv: list[str],
+    environ: Mapping[str, str] | None = None,
+    *,
+    require_instance: bool = False,
+) -> Config:
+    """Parse session options: they stop at `--` or the command."""
     env = os.environ if environ is None else environ
     args = list(argv)
     res_opt = ""
@@ -227,6 +214,11 @@ def parse_args(argv: list[str], environ: Mapping[str, str] | None = None) -> Con
             validate_name(instance)
         except ValueError as exc:
             raise ClipponError(str(exc)) from exc
+    elif require_instance:
+        raise ClipponError(
+            "foreground mode has been removed; use `clipponctl start NAME -- <command>` or `clipponctl desktop on`",
+            code=2,
+        )
 
     if desktop:
         if res_set:
@@ -252,7 +244,7 @@ def parse_args(argv: list[str], environ: Mapping[str, str] | None = None) -> Con
     elif instance:
         log_dir = instance_dir(state, instance)
     else:
-        log_dir = state / "cage-sunshine"
+        log_dir = state / "clippon"
 
     return Config(
         command=tuple(args),

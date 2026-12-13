@@ -4,8 +4,7 @@
 # Sunshine creates its keyboard, mice and touch/pen devices through
 # libvirtualhid. assets/vhid_name.c appends "@<instance>" to each device name,
 # so the seat follows from the name and no per-instance udev rule is needed.
-# Untagged devices keep the shared seat, which is how a single-instance setup
-# and any older Sunshine binary behave.
+# Untagged devices fall back to the shared seat-cage as a defensive default.
 #
 # "@host" is not an instance. `clippon desktop on` tags the devices that should
 # be read by the compositor the user is sitting at, which is seat0. Those lines

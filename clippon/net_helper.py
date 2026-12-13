@@ -373,8 +373,7 @@ class Helper:
             note("net", "removing leftover namespace %s", ns)
             self._destroy_links(name)
             kill_instance_leftovers(name)
-        # Standalone single-instance runs use the shared seat and the unnamed
-        # audio folder, so they never show up here.
+        # Only named instance leftovers carry an instance marker.
         for name, count in sorted(leftover_instances(set(self.state.instances)).items()):
             note("net", "removing %s leftover process(es) of %s", count, name)
             kill_instance_leftovers(name)
