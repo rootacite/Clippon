@@ -1,4 +1,4 @@
-"""The `--quick` preset: resolution, input-method environment, and encoder.
+"""The `--quick` preset: resolution, input-method environment, encoder and rc.
 
 `clipponctl set-quick` stores one preset. `clipponctl start --quick` reads it
 back. With no file, the built-in preset is what a start uses.
@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from clippon.config import ClipponError, env_pair, resolution_ok
-from clippon.instance import sunshine_encoder
+from clippon.instance import DEFAULT_RC, sunshine_encoder, sunshine_rc
 
 DEFAULT_RESOLUTION = "1920x1080@120Hz"
 DEFAULT_ENCODER = "vaapi"
@@ -31,9 +31,10 @@ class Quick:
     resolution: str
     env: tuple[tuple[str, str], ...]
     encoder: str
+    rc: str
 
 
-DEFAULT_QUICK = Quick(DEFAULT_RESOLUTION, DEFAULT_ENV, DEFAULT_ENCODER)
+DEFAULT_QUICK = Quick(DEFAULT_RESOLUTION, DEFAULT_ENV, DEFAULT_ENCODER, DEFAULT_RC)
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,7 @@ class QuickUpdate:
     resolution: str | None
     env: tuple[tuple[str, str], ...] | None
     encoder: str | None
+    rc: str | None
 
 
 def config_home(env: Mapping[str, str] | None = None) -> Path:
@@ -80,6 +82,7 @@ def save_quick(preset: Quick, env: Mapping[str, str] | None = None) -> Path:
         "resolution": preset.resolution,
         "env": [[key, value] for key, value in preset.env],
         "encoder": preset.encoder,
+        "rc": preset.rc,
     }
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
@@ -92,6 +95,7 @@ def format_quick(preset: Quick) -> str:
     for key, value in preset.env:
         argv.extend(["--env", f"{key}={value}"])
     argv.extend(["--encoder", preset.encoder])
+    argv.extend(["--rc", preset.rc])
     return shlex.join(argv)
 
 
@@ -115,6 +119,7 @@ def apply_update(current: Quick, update: QuickUpdate) -> Quick:
         resolution=current.resolution if update.resolution is None else update.resolution,
         env=current.env if update.env is None else update.env,
         encoder=current.encoder if update.encoder is None else update.encoder,
+        rc=current.rc if update.rc is None else update.rc,
     )
 
 
@@ -124,6 +129,7 @@ def parse_quick_update(argv: list[str]) -> QuickUpdate | None:
         return None
     resolution: str | None = None
     encoder: str | None = None
+    rc: str | None = None
     env: list[tuple[str, str]] | None = None
     index = 0
     while index < len(argv):
@@ -176,6 +182,21 @@ def parse_quick_update(argv: list[str]) -> QuickUpdate | None:
                 raise ClipponError(str(exc), code=2) from exc
             encoder = raw
             continue
+        if item == "--rc" or item.startswith("--rc="):
+            if item == "--rc":
+                if index + 1 >= len(argv):
+                    raise ClipponError("--rc needs one of cbr, vbr", code=2)
+                raw = argv[index + 1]
+                index += 2
+            else:
+                raw = item[len("--rc=") :]
+                index += 1
+            try:
+                sunshine_rc(raw)
+            except ValueError as exc:
+                raise ClipponError(str(exc), code=2) from exc
+            rc = raw
+            continue
         if item.startswith("-"):
             raise ClipponError(f"unknown option: {item}", code=2)
         raise ClipponError("set-quick takes options, not a command", code=2)
@@ -183,6 +204,7 @@ def parse_quick_update(argv: list[str]) -> QuickUpdate | None:
         resolution=resolution,
         env=None if env is None else _collapse_env(env),
         encoder=encoder,
+        rc=rc,
     )
 
 
@@ -209,12 +231,13 @@ def _collapse_env(pairs: list[tuple[str, str]]) -> tuple[tuple[str, str], ...]:
 def _quick_from_json(data: object, path: Path) -> Quick:
     if not isinstance(data, dict):
         raise ClipponError(f"{path} must be a JSON object")
-    extra = set(data) - {"resolution", "env", "encoder"}
+    extra = set(data) - {"resolution", "env", "encoder", "rc"}
     if extra:
         names = ", ".join(sorted(extra))
         raise ClipponError(f"{path} has unknown fields: {names}")
     resolution = data.get("resolution")
     encoder = data.get("encoder")
+    rc = data.get("rc", DEFAULT_RC)
     raw_env = data.get("env")
     if not isinstance(resolution, str) or not resolution_ok(resolution):
         raise ClipponError(f"{path}: resolution must be AxB or AxB@C[Hz]")
@@ -222,6 +245,12 @@ def _quick_from_json(data: object, path: Path) -> Quick:
         raise ClipponError(f"{path}: encoder must be vaapi, vulkan, or soft")
     try:
         sunshine_encoder(encoder)
+    except ValueError as exc:
+        raise ClipponError(f"{path}: {exc}") from exc
+    if not isinstance(rc, str):
+        raise ClipponError(f"{path}: rc must be cbr or vbr")
+    try:
+        sunshine_rc(rc)
     except ValueError as exc:
         raise ClipponError(f"{path}: {exc}") from exc
     if not isinstance(raw_env, list):
@@ -237,4 +266,4 @@ def _quick_from_json(data: object, path: Path) -> Quick:
             raise ClipponError(f"{path}: env must be a list of [KEY, VALUE] pairs")
         key, value = env_pair(f"{item[0]}={item[1]}")
         pairs.append((key, value))
-    return Quick(resolution, _collapse_env(pairs), encoder)
+    return Quick(resolution, _collapse_env(pairs), encoder, rc)

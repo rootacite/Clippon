@@ -10,7 +10,7 @@ from pathlib import Path
 
 from clippon.config import ClipponError, parse_args
 from clippon.desktop import parse_desktop
-from clippon.instance import sunshine_encoder, validate_name
+from clippon.instance import DEFAULT_RC, sunshine_encoder, sunshine_rc, validate_name
 from clippon.log import error, note, setup_logging
 from clippon.protocol import daemon_sock, dumps, recv_obj
 from clippon.quick import (
@@ -28,15 +28,15 @@ Usage: clipponctl <command>
 
   list
   start NAME [--verbose] [--res AxB[@C[Hz]]] [--encoder vaapi|vulkan|soft]
+        [--rc cbr|vbr] [--env K=V]... [--] <command> [args...]
+  start --quick [--verbose] [--res ...] [--encoder ...] [--rc ...]
         [--env K=V]... [--] <command> [args...]
-  start --quick [--verbose] [--res ...] [--encoder ...] [--env K=V]...
-        [--] <command> [args...]
-  set-quick [--res ...] [--encoder ...] [--env K=V]...
+  set-quick [--res ...] [--encoder ...] [--rc ...] [--env K=V]...
   stop NAME
   release NAME
   expose NAME
   hide
-  desktop on [--verbose] [--encoder vaapi|vulkan|soft] WAYLAND
+  desktop on [--verbose] [--encoder vaapi|vulkan|soft] [--rc cbr|vbr] WAYLAND
   desktop off
   pin 1234
 
@@ -52,12 +52,15 @@ session gets variables the daemon does not have, e.g.
   clipponctl start alpha --env GTK_IM_MODULE=fcitx --env XMODIFIERS=@im=fcitx -- kitty
 --encoder picks the Sunshine video backend for that instance. vaapi is the
 default. soft is Sunshine's software encoder.
+--rc picks that instance's VA-API rate control and is written into
+sunshine.conf as vaapi_rc. cbr is the default, vbr the other choice; the
+encoder ignores it for vulkan and soft.
 --quick applies the saved preset and, when NAME is omitted, names the session
 after the command's executable (dolphin from /usr/bin/dolphin). A NAME written
-before the options still wins. --res, --env and --encoder next to --quick
+before the options still wins. --res, --env, --encoder and --rc next to --quick
 override the preset for that start only. The built-in preset is:
   --res 1920x1080@120Hz --env GTK_IM_MODULE=fcitx --env QT_IM_MODULE=fcitx
-  --env XMODIFIERS=@im=fcitx --env SDL_IM_MODULE=fcitx --encoder vaapi
+  --env XMODIFIERS=@im=fcitx --env SDL_IM_MODULE=fcitx --encoder vaapi --rc cbr
 set-quick with no options prints the preset. Options change that part and are
 saved in ${XDG_CONFIG_HOME:-~/.config}/clippon/quick.json. Giving --env
 replaces the whole environment list; leaving it out keeps the saved one.
@@ -198,7 +201,7 @@ def _parse_start(argv: list[str], environ: Mapping[str, str] | None) -> dict[str
         name = argv[0]
         _name(name)
         rest = argv[1:]
-    quick, encoder, encoder_set, rest = _take_quick_and_encoder(rest)
+    quick, encoder, encoder_set, rc, rc_set, rest = _take_start_options(rest)
     cfg = parse_args(rest, environ=environ)
     if quick:
         preset = load_quick(environ)
@@ -215,6 +218,8 @@ def _parse_start(argv: list[str], environ: Mapping[str, str] | None) -> dict[str
         env = merged_env(preset.env, cfg.env)
         if not encoder_set:
             encoder = preset.encoder
+        if not rc_set:
+            rc = preset.rc
     else:
         if name is None:
             raise ClipponError(_START_USAGE, code=2)
@@ -222,6 +227,8 @@ def _parse_start(argv: list[str], environ: Mapping[str, str] | None) -> dict[str
         env = dict(cfg.env)
         if not encoder_set:
             encoder = "vaapi"
+        if not rc_set:
+            rc = DEFAULT_RC
     if name == "desktop":
         raise ClipponError(
             "desktop is reserved; use `clipponctl desktop on WAYLAND`",
@@ -238,6 +245,7 @@ def _parse_start(argv: list[str], environ: Mapping[str, str] | None) -> dict[str
         "verbose": cfg.verbose,
         "env": env,
         "encoder": encoder,
+        "rc": rc,
     }
 
 
@@ -251,15 +259,18 @@ def _apply_set_quick(argv: list[str], environ: Mapping[str, str] | None) -> str:
     return format_quick(preset)
 
 
-def _take_quick_and_encoder(argv: list[str]) -> tuple[bool, str, bool, list[str]]:
-    """Pull `--quick` and `--encoder` out before the shared option parser.
+def _take_start_options(argv: list[str]) -> tuple[bool, str, bool, str, bool, list[str]]:
+    """Pull `--quick`, `--encoder` and `--rc` out before the shared option parser.
 
-    The encoder word kept is `vaapi`, `vulkan` or `soft`. A later `--encoder`
-    replaces an earlier one. The bool is whether the command line named one.
+    The encoder word kept is `vaapi`, `vulkan` or `soft`; the rate-control word
+    is `cbr` or `vbr`. A later flag replaces an earlier one. Each bool says
+    whether the command line named that option.
     """
     quick = False
     choice = "vaapi"
     chosen = False
+    rate = DEFAULT_RC
+    rated = False
     kept: list[str] = []
     index = 0
     while index < len(argv):
@@ -289,9 +300,25 @@ def _take_quick_and_encoder(argv: list[str]) -> tuple[bool, str, bool, list[str]
             choice = raw
             chosen = True
             continue
+        if item == "--rc" or item.startswith("--rc="):
+            if item == "--rc":
+                if index + 1 >= len(argv):
+                    raise ClipponError("--rc needs one of cbr, vbr", code=2)
+                raw = argv[index + 1]
+                index += 2
+            else:
+                raw = item[len("--rc=") :]
+                index += 1
+            try:
+                sunshine_rc(raw)
+            except ValueError as exc:
+                raise ClipponError(str(exc), code=2) from exc
+            rate = raw
+            rated = True
+            continue
         kept.append(item)
         index += 1
-    return quick, choice, chosen, kept
+    return quick, choice, chosen, rate, rated, kept
 
 
 def _name(name: str) -> None:

@@ -30,6 +30,12 @@ ENCODERS = {
 }
 DEFAULT_ENCODER = "vaapi"
 
+# What `--rc` accepts, and the name Sunshine's `vaapi_rc` key uses. Sunshine
+# also understands cqp, icq, qvbr and avbr, but clippon only names the two the
+# VAAPI path chooses between on its own.
+RATE_CONTROLS = ("cbr", "vbr")
+DEFAULT_RC = "cbr"
+
 
 def sunshine_encoder(choice: str) -> str:
     """The Sunshine `encoder` value for one `--encoder` argument."""
@@ -38,6 +44,14 @@ def sunshine_encoder(choice: str) -> str:
         names = ", ".join(ENCODERS)
         raise ValueError(f"encoder must be one of {names} (got {choice!r})")
     return mapped
+
+
+def sunshine_rc(choice: str) -> str:
+    """The Sunshine `vaapi_rc` value for one `--rc` argument."""
+    if choice not in RATE_CONTROLS:
+        names = ", ".join(RATE_CONTROLS)
+        raise ValueError(f"rate control must be one of {names} (got {choice!r})")
+    return choice
 
 
 def validate_name(name: str) -> None:
@@ -96,6 +110,7 @@ def sunshine_conf(
     port: int = BASE_PORT,
     encoder: str = "vaapi",
     capture: str = "",
+    rc: str = DEFAULT_RC,
 ) -> str:
     """Absolute paths so two instances never share apps or state.
 
@@ -106,7 +121,8 @@ def sunshine_conf(
     a Sunshine backend name (`vaapi`, `vulkan` or `software`), already mapped
     from the `--encoder` argument. *capture*, when set, is Sunshine's capture
     backend (`wlr` or `kwin`) so a desktop session follows the named Wayland
-    socket instead of KMS.
+    socket instead of KMS. *rc* is the `--rc` word (`cbr` or `vbr`), written as
+    `vaapi_rc`; Sunshine ignores it for the other encoders.
     """
     apps = directory / "apps.json"
     state = directory / "sunshine_state.json"
@@ -117,6 +133,7 @@ def sunshine_conf(
     return (
         f"port = {port}\n"
         f"encoder = {encoder}\n"
+        f"vaapi_rc = {rc}\n"
         f"{capture_line}"
         f"address_family = ipv4\n"
         f"upnp = disabled\n"
@@ -157,6 +174,7 @@ def meta_document(
     encoder: str = "vaapi",
     desktop: str = "",
     capture: str = "",
+    rc: str = DEFAULT_RC,
 ) -> str:
     body: dict[str, object] = {
         "command": command,
@@ -167,6 +185,7 @@ def meta_document(
         "verbose": verbose,
         "port": port,
         "encoder": encoder,
+        "rc": rc,
     }
     if desktop:
         body["desktop"] = desktop
@@ -190,17 +209,18 @@ def write_instance(
     encoder: str = "vaapi",
     desktop: str = "",
     capture: str = "",
+    rc: str = DEFAULT_RC,
 ) -> None:
     validate_name(name)
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "sunshine.conf").write_text(
-        sunshine_conf(directory, name, cert, key, port, encoder, capture),
+        sunshine_conf(directory, name, cert, key, port, encoder, capture, rc),
         encoding="utf-8",
     )
     (directory / "apps.json").write_text(apps_document(name), encoding="utf-8")
     (directory / "meta.json").write_text(
         meta_document(
-            command, resolution, sink, audio, tray, verbose, port, encoder, desktop, capture
+            command, resolution, sink, audio, tray, verbose, port, encoder, desktop, capture, rc
         ),
         encoding="utf-8",
     )

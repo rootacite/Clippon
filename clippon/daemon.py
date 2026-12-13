@@ -19,11 +19,13 @@ from clippon.config import DEFAULT_SINK, UDEV_RULE_PATH, VHID_SHIM_PATH, Clippon
 from clippon.desktop import capture_for_comm, seat_routing_warnings, socket_comm
 from clippon.front import ensure_identity, instance_certificate, open_front, trust_instance
 from clippon.instance import (
+    DEFAULT_RC,
     DESKTOP_NAME,
     instance_dir,
     read_meta,
     state_home,
     sunshine_encoder,
+    sunshine_rc,
     validate_name,
     write_instance,
 )
@@ -205,6 +207,7 @@ class Daemon:
         verbose = bool(request.get("verbose"))
         extra = _env_map(request.get("env"))
         encoder = _encoder(request.get("encoder", "vaapi"))
+        rc = _rc(request.get("rc", DEFAULT_RC))
         status = self._call({"op": "status"})
         raw = status.get("instances")
         if isinstance(raw, dict) and name in raw:
@@ -236,6 +239,7 @@ class Daemon:
                 key=key,
                 port=port,
                 encoder=encoder,
+                rc=rc,
             )
             trust_instance(directory, identity, name)
             log_path.touch(exist_ok=True)
@@ -271,7 +275,10 @@ class Daemon:
         lan = listed.get("lan") if isinstance(listed.get("lan"), list) else []
         return {
             "ok": True,
-            "message": f"started {name} pid {pid} at {ip}, ports from {port}, encoder {encoder}",
+            "message": (
+                f"started {name} pid {pid} at {ip}, ports from {port}, "
+                f"encoder {encoder}, rc {rc}"
+            ),
             "name": name,
             "pid": pid,
             "ip": ip,
@@ -296,6 +303,7 @@ class Daemon:
             raise ClipponError("\n".join(warnings))
         name = DESKTOP_NAME
         encoder = _encoder(request.get("encoder", "vaapi"))
+        rc = _rc(request.get("rc", DEFAULT_RC))
         verbose = bool(request.get("verbose"))
         comm = socket_comm(runtime, display, socket_table())
         capture = capture_for_comm(comm)
@@ -334,6 +342,7 @@ class Daemon:
                 key=key,
                 port=port,
                 encoder=encoder,
+                rc=rc,
                 desktop=display,
                 capture=capture,
             )
@@ -373,7 +382,7 @@ class Daemon:
             "ok": True,
             "message": (
                 f"desktop on {display} pid {pid} at {ip}, ports from {port}, "
-                f"capture {capture}, encoder {encoder}; "
+                f"capture {capture}, encoder {encoder}, rc {rc}; "
                 f"application {name}, input seat0, session audio"
             ),
             "name": name,
@@ -468,6 +477,16 @@ def _encoder(value: object) -> str:
         raise ClipponError("encoder must be a string")
     try:
         return sunshine_encoder(value)
+    except ValueError as exc:
+        raise ClipponError(str(exc)) from exc
+
+
+def _rc(value: object) -> str:
+    """Map a start request's `--rc` word onto Sunshine's `vaapi_rc` value."""
+    if not isinstance(value, str):
+        raise ClipponError("rc must be a string")
+    try:
+        return sunshine_rc(value)
     except ValueError as exc:
         raise ClipponError(str(exc)) from exc
 

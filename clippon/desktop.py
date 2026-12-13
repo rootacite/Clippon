@@ -14,7 +14,7 @@ from pathlib import Path
 
 from clippon.artwork import parse_sockets
 from clippon.config import ClipponError, display_ok
-from clippon.instance import sunshine_encoder
+from clippon.instance import DEFAULT_RC, sunshine_encoder, sunshine_rc
 
 SEAT_TAG_INSTALL = Path("/usr/local/libexec/clippon-seat-tag")
 # The installed rule still forcing this sends the desktop pointer at cage's
@@ -22,7 +22,8 @@ SEAT_TAG_INSTALL = Path("/usr/local/libexec/clippon-seat-tag")
 _STALE_OUTPUT = 'ENV{WL_OUTPUT}="HEADLESS-1"'
 
 HELP = """\
-Usage: clipponctl desktop on [--verbose] [--encoder vaapi|vulkan|soft] WAYLAND
+Usage: clipponctl desktop on [--verbose] [--encoder vaapi|vulkan|soft]
+                             [--rc cbr|vbr] WAYLAND
        clipponctl desktop off
 
 on streams the Wayland compositor that owns WAYLAND (a socket name such as
@@ -36,6 +37,9 @@ not started, and neither is a private audio stack.
 
 A second on while one is running is refused; turn it off first to point it at
 a different socket.
+
+--rc chooses the VA-API rate control (`cbr`, the default, or `vbr`) and is
+written into this instance's sunshine.conf as vaapi_rc.
 
 clippond must already be running (systemd --user unit clippond.service).
 The udev helper and rule have to be the ones from this tree: @host is seat0,
@@ -110,6 +114,7 @@ def parse_desktop(argv: list[str]) -> dict[str, object]:
         )
     verbose = False
     encoder = "vaapi"
+    rc = DEFAULT_RC
     display = ""
     index = 1
     while index < len(argv):
@@ -133,6 +138,21 @@ def parse_desktop(argv: list[str]) -> dict[str, object]:
                 raise ClipponError(str(exc), code=2) from exc
             encoder = raw
             continue
+        if item == "--rc" or item.startswith("--rc="):
+            if item == "--rc":
+                if index + 1 >= len(argv):
+                    raise ClipponError("--rc needs one of cbr, vbr", code=2)
+                raw = argv[index + 1]
+                index += 2
+            else:
+                raw = item[len("--rc=") :]
+                index += 1
+            try:
+                sunshine_rc(raw)
+            except ValueError as exc:
+                raise ClipponError(str(exc), code=2) from exc
+            rc = raw
+            continue
         if item.startswith("-"):
             raise ClipponError(f"unknown option: {item}", code=2)
         if display:
@@ -148,5 +168,6 @@ def parse_desktop(argv: list[str]) -> dict[str, object]:
         "op": "desktop-on",
         "display": display,
         "encoder": encoder,
+        "rc": rc,
         "verbose": verbose,
     }

@@ -629,6 +629,34 @@ class CtlProtocolTests(unittest.TestCase):
         with self.assertRaises(ClipponError):
             _encoder("software")
 
+    def test_rc_defaults_to_cbr_and_takes_cbr_or_vbr(self) -> None:
+        from clippon.daemon import _rc
+
+        plain = parse_ctl(["start", "desk", "--", "kitty"], environ={"HOME": "/home/me"})
+        self.assertEqual(plain["rc"], "cbr")
+        self.assertEqual(_rc(plain["rc"]), "cbr")
+        vbr = parse_ctl(
+            ["start", "desk", "--rc", "vbr", "--res", "1280x720", "--", "kitty"],
+            environ={"HOME": "/home/me"},
+        )
+        self.assertEqual(vbr["rc"], "vbr")
+        self.assertEqual(vbr["encoder"], "vaapi")
+        self.assertEqual(_rc("vbr"), "vbr")
+        later = parse_ctl(
+            ["start", "desk", "--rc", "vbr", "--rc=cbr", "--", "true"],
+            environ={"HOME": "/home/me"},
+        )
+        self.assertEqual(later["rc"], "cbr")
+        for argv in (
+            ["start", "desk", "--rc", "cqp", "--", "true"],
+            ["start", "desk", "--rc"],
+            ["start", "desk", "--rc="],
+        ):
+            with self.assertRaises(ClipponError):
+                parse_ctl(argv, environ={"HOME": "/home/me"})
+        with self.assertRaises(ClipponError):
+            _rc(3)
+
     def test_the_chosen_encoder_is_written_into_sunshine_conf(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -647,6 +675,27 @@ class CtlProtocolTests(unittest.TestCase):
             meta = json_apps(root / "meta.json")
         self.assertIn("encoder = software\n", text)
         self.assertEqual(meta["encoder"], "software")
+
+    def test_the_chosen_rate_control_is_written_into_sunshine_conf(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_instance(
+                root,
+                "desk",
+                ["sleep", "30"],
+                "1280x720",
+                "cage-sink",
+                "enabled",
+                "auto",
+                False,
+                rc="vbr",
+            )
+            text = (root / "sunshine.conf").read_text(encoding="utf-8")
+            meta = json_apps(root / "meta.json")
+        self.assertIn("vaapi_rc = vbr\n", text)
+        self.assertEqual(meta["rc"], "vbr")
+        # cbr is what a session gets when nothing names one.
+        self.assertIn("vaapi_rc = cbr\n", sunshine_conf(root, "desk"))
 
     def test_list_hide_expose_stop(self) -> None:
         self.assertEqual(parse_ctl(["list"]), {"op": "list"})
@@ -703,6 +752,7 @@ class QuickPresetTests(unittest.TestCase):
         self.assertEqual(request["command"], ["/usr/bin/dolphin"])
         self.assertEqual(request["resolution"], "1920x1080@120Hz")
         self.assertEqual(request["encoder"], "vaapi")
+        self.assertEqual(request["rc"], "cbr")
         self.assertEqual(
             request["env"],
             {
@@ -789,20 +839,29 @@ class QuickPresetTests(unittest.TestCase):
             self.assertIn("--env GTK_IM_MODULE=fcitx", text)
             self.assertIn("--env XMODIFIERS=@im=fcitx", text)
             self.assertIn("--encoder vaapi", text)
+            self.assertIn("--rc cbr", text)
             self.assertFalse((Path(directory) / "clippon" / "quick.json").exists())
 
             with redirect_stdout(io.StringIO()) as saved:
-                code = main(["set-quick", "--encoder", "soft"], environ=env)
+                code = main(["set-quick", "--encoder", "soft", "--rc", "vbr"], environ=env)
             self.assertEqual(code, 0)
             self.assertIn("--encoder soft", saved.getvalue())
+            self.assertIn("--rc vbr", saved.getvalue())
             self.assertIn("--env QT_IM_MODULE=fcitx", saved.getvalue())
             path = Path(directory) / "clippon" / "quick.json"
             self.assertTrue(path.is_file())
 
             request = parse_ctl(["start", "--quick", "--", "dolphin"], environ=env)
             self.assertEqual(request["encoder"], "soft")
+            self.assertEqual(request["rc"], "vbr")
             self.assertEqual(request["resolution"], "1920x1080@120Hz")
             self.assertEqual(request["env"]["SDL_IM_MODULE"], "fcitx")
+
+            override = parse_ctl(
+                ["start", "--quick", "--rc", "cbr", "--", "dolphin"],
+                environ=env,
+            )
+            self.assertEqual(override["rc"], "cbr")
 
             replaced = parse_ctl(
                 ["set-quick", "--env", "GTK_IM_MODULE=ibus", "--env", "GTK_IM_MODULE=fcitx"],
@@ -821,6 +880,12 @@ class QuickPresetTests(unittest.TestCase):
             with self.assertRaises(ClipponError):
                 parse_ctl(["start", "--quick", "--", "dolphin"], environ=env)
             path.write_text('{"resolution": "1080p", "env": [], "encoder": "vaapi"}\n', encoding="utf-8")
+            with self.assertRaises(ClipponError):
+                parse_ctl(["set-quick"], environ=env)
+            path.write_text(
+                '{"resolution": "1280x720", "env": [], "encoder": "vaapi", "rc": "cqp"}\n',
+                encoding="utf-8",
+            )
             with self.assertRaises(ClipponError):
                 parse_ctl(["set-quick"], environ=env)
         with self.assertRaises(ClipponError):
@@ -1251,8 +1316,12 @@ class DesktopCommandTests(unittest.TestCase):
         self.assertEqual(on["op"], "desktop-on")
         self.assertEqual(on["display"], "wayland-1")
         self.assertEqual(on["encoder"], "soft")
+        self.assertEqual(on["rc"], "cbr")
         self.assertFalse(on["verbose"])
         self.assertEqual(parse_desktop(["on", "--encoder", "soft", "wayland-1"]), on)
+        self.assertEqual(parse_desktop(["on", "--rc", "vbr", "wayland-1"])["rc"], "vbr")
+        with self.assertRaises(ClipponError):
+            parse_desktop(["on", "--rc", "cqp", "wayland-1"])
         off = parse_ctl(["desktop", "off"])
         self.assertEqual(off, {"op": "desktop-off"})
         for argv in (["on"], ["on", "wayland-0", "wayland-1"], ["on", "/tmp/wayland-0"], ["off", "now"]):
