@@ -1,20 +1,26 @@
-"""Stream the compositor the user is sitting at.
+"""Stream a dedicated virtual monitor on the host KWin session.
 
-`clipponctl desktop on wayland-N` asks clippond for one instance named desktop.
-That instance is one Application in the list Moonlight sees. It does not start
-cage or a private audio stack. Sunshine captures the named Wayland socket, its
-virtual input is tagged @host so udev puts it on seat0, and it connects to the
-session's PipeWire. `desktop off` stops the instance, and the Application goes
-with it.
+`clipponctl desktop on` asks clippond for one instance named desktop. It
+auto-detects the host KWin Wayland socket (or uses an explicitly named one),
+creates an isolated virtual output via `zkde_screencast_unstable_v1` (without
+starting a VNC server or altering the physical primary monitor), and launches
+Sunshine targeting only that virtual output (`capture = kwin`, `output_name =
+<virtual_output>`). Virtual input is tagged @host so udev puts it on seat0, and
+audio connects to the session's PipeWire. `desktop off` stops Sunshine first and
+then removes the virtual monitor.
 """
 
 from __future__ import annotations
 
+import os
+import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
-from clippon.artwork import parse_sockets
+from clippon.artwork import parse_sockets, socket_table
 from clippon.config import ClipponError, display_ok
 from clippon.instance import DEFAULT_RC, sunshine_encoder, sunshine_rc
+from clippon.virtual_monitor import parse_desktop_res
 
 SEAT_TAG_INSTALL = Path("/usr/local/libexec/clippon-seat-tag")
 # The installed rule still forcing this sends the desktop pointer at cage's
@@ -22,21 +28,24 @@ SEAT_TAG_INSTALL = Path("/usr/local/libexec/clippon-seat-tag")
 _STALE_OUTPUT = 'ENV{WL_OUTPUT}="HEADLESS-1"'
 
 HELP = """\
-Usage: clipponctl desktop on [--verbose] [--encoder vaapi|vulkan|soft]
-                             [--rc cbr|vbr] WAYLAND
+Usage: clipponctl desktop on [--verbose] [--res AxB[@C[Hz]]]
+                             [--encoder vaapi|vulkan|soft] [--rc cbr|vbr]
+                             [WAYLAND]
        clipponctl desktop off
 
-on streams the Wayland compositor that owns WAYLAND (a socket name such as
-wayland-0, under $XDG_RUNTIME_DIR) and adds one Application named desktop.
-Moonlight reaches it through the gateway like any other application. off
-removes that Application by stopping the instance.
+on creates an isolated KWin virtual monitor (leaving the physical primary
+monitor untouched) and adds one Application named desktop. WAYLAND is optional:
+by default the host KWin Wayland socket under $XDG_RUNTIME_DIR is detected
+automatically.
 
-Input from the client is tagged onto seat0, which is the seat the compositor
-you are sitting at already reads. Audio uses that session's PipeWire. Cage is
-not started, and neither is a private audio stack.
+--res AxB[@C[Hz]] sets the virtual monitor's resolution and refresh rate (for
+example 1920x1080@120Hz). When omitted, it defaults to the primary monitor's
+current resolution and refresh rate. If only AxB is given, the primary
+monitor's refresh rate is used (falling back to 60Hz).
 
-A second on while one is running is refused; turn it off first to point it at
-a different socket.
+Input from the client is tagged onto seat0, and audio uses the session's
+PipeWire. Cage is not started. off stops Sunshine and removes the virtual
+monitor. A second on while one is running is refused.
 
 --rc chooses the VA-API rate control (`cbr`, the default, or `vbr`) and is
 written into this instance's sunshine.conf as vaapi_rc.
@@ -98,6 +107,68 @@ def seat_routing_warnings(rule: Path, helper: Path = SEAT_TAG_INSTALL) -> list[s
     return found
 
 
+def _systemd_user_env() -> str:
+    try:
+        proc = subprocess.run(
+            ["systemctl", "--user", "show-environment"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    return proc.stdout
+
+
+def _env_value(text: str, key: str) -> str:
+    prefix = f"{key}="
+    for line in text.splitlines():
+        if line.startswith(prefix):
+            return line[len(prefix) :].strip()
+    return ""
+
+
+def discover_wayland_display(
+    runtime: Path,
+    environ: Mapping[str, str] | None = None,
+    systemd_env: str | None = None,
+    table: str | None = None,
+) -> str:
+    """Auto-detect the host KWin Wayland socket under *runtime*."""
+    env = os.environ if environ is None else environ
+    sys_text = _systemd_user_env() if systemd_env is None else systemd_env
+    sock_table = socket_table() if table is None else table
+
+    def _usable(name: str) -> bool:
+        if not display_ok(name):
+            return False
+        if not (runtime / name).is_socket():
+            return False
+        return socket_comm(runtime, name, sock_table) != "cage"
+
+    for candidate in (_env_value(sys_text, "WAYLAND_DISPLAY"), env.get("WAYLAND_DISPLAY", "")):
+        if candidate and _usable(candidate):
+            return candidate
+
+    runtime_text = str(runtime)
+    for path, _pids in parse_sockets(sock_table):
+        if runtime_text not in path:
+            continue
+        name = Path(path).name
+        if not display_ok(name) or not (runtime / name).is_socket():
+            continue
+        comm = socket_comm(runtime, name, sock_table)
+        if capture_for_comm(comm) == "kwin":
+            return name
+
+    raise ClipponError(
+        "cannot find host KWin Wayland socket; pass WAYLAND explicitly or check that Plasma Wayland is running"
+    )
+
+
 def parse_desktop(argv: list[str]) -> dict[str, object]:
     if not argv or argv[0] in ("-h", "--help"):
         print(HELP, end="")
@@ -115,6 +186,7 @@ def parse_desktop(argv: list[str]) -> dict[str, object]:
     verbose = False
     encoder = "vaapi"
     rc = DEFAULT_RC
+    res = ""
     display = ""
     index = 1
     while index < len(argv):
@@ -122,6 +194,21 @@ def parse_desktop(argv: list[str]) -> dict[str, object]:
         if item == "--verbose":
             verbose = True
             index += 1
+            continue
+        if item == "--res" or item.startswith("--res="):
+            if item == "--res":
+                if index + 1 >= len(argv):
+                    raise ClipponError(
+                        "--res requires WxH or WxH@Hz, e.g. 1920x1080@120Hz",
+                        code=2,
+                    )
+                raw = argv[index + 1]
+                index += 2
+            else:
+                raw = item[len("--res=") :]
+                index += 1
+            parse_desktop_res(raw)
+            res = raw
             continue
         if item == "--encoder" or item.startswith("--encoder="):
             if item == "--encoder":
@@ -156,17 +243,18 @@ def parse_desktop(argv: list[str]) -> dict[str, object]:
         if item.startswith("-"):
             raise ClipponError(f"unknown option: {item}", code=2)
         if display:
-            raise ClipponError("desktop on takes one Wayland socket name", code=2)
+            raise ClipponError("desktop on takes at most one Wayland socket name", code=2)
         display = item
         index += 1
-    if not display_ok(display):
+    if display and not display_ok(display):
         raise ClipponError(
-            "desktop on needs the main desktop's socket, e.g. wayland-0",
+            f"expected a Wayland socket name such as wayland-0 (got {display!r})",
             code=2,
         )
     return {
         "op": "desktop-on",
         "display": display,
+        "resolution": res,
         "encoder": encoder,
         "rc": rc,
         "verbose": verbose,

@@ -16,7 +16,12 @@ from pathlib import Path
 
 from clippon.artwork import socket_table
 from clippon.config import DEFAULT_SINK, UDEV_RULE_PATH, VHID_SHIM_PATH, ClipponError, display_ok
-from clippon.desktop import capture_for_comm, seat_routing_warnings, socket_comm
+from clippon.desktop import (
+    capture_for_comm,
+    discover_wayland_display,
+    seat_routing_warnings,
+    socket_comm,
+)
 from clippon.front import ensure_identity, instance_certificate, open_front, trust_instance
 from clippon.instance import (
     DEFAULT_RC,
@@ -34,6 +39,7 @@ from clippon.ports import BASE_PORT, base_port_ok
 from clippon.sunshine import managed_tray
 from clippon.net_helper import alive
 from clippon.protocol import HELPER_SOCK, daemon_sock, recv_obj, send_obj
+from clippon.virtual_monitor import find_virtual_monitor, resolve_desktop_mode
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -46,8 +52,10 @@ def clippon_argv(name: str, command: list[str], resolution: str, verbose: bool) 
     return argv
 
 
-def clippon_desktop_argv(display: str, verbose: bool) -> list[str]:
-    """The child that captures the host compositor. No cage command."""
+def clippon_desktop_argv(
+    display: str, verbose: bool = False, resolution: str = ""
+) -> list[str]:
+    """The child that creates the virtual monitor and runs Sunshine. No cage."""
     argv = [
         sys.executable,
         str(ROOT / "bin" / "clippon"),
@@ -56,6 +64,8 @@ def clippon_desktop_argv(display: str, verbose: bool) -> list[str]:
         "--desktop",
         display,
     ]
+    if resolution:
+        argv.extend(["--res", resolution])
     if verbose:
         argv.append("--verbose")
     return argv
@@ -64,8 +74,15 @@ def clippon_desktop_argv(display: str, verbose: bool) -> list[str]:
 def listed_command(meta: dict[str, object]) -> list[str]:
     """What `clipponctl list` prints as the command.
 
-    A desktop session has no program. The column shows the socket it captures.
+    A desktop session has no program. Show the virtual output and mode when
+    present, falling back to the socket name.
     """
+    output = meta.get("output")
+    resolution = meta.get("resolution")
+    if isinstance(output, str) and output:
+        if isinstance(resolution, str) and resolution:
+            return ["desktop", output, resolution]
+        return ["desktop", output]
     desktop = meta.get("desktop")
     if isinstance(desktop, str) and desktop:
         return ["desktop", desktop]
@@ -287,13 +304,21 @@ class Daemon:
         }
 
     def desktop_on(self, request: dict[str, object]) -> dict[str, object]:
-        display = request.get("display")
-        if not isinstance(display, str) or not display_ok(display):
-            raise ClipponError("display must be a socket name such as wayland-0")
         runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+        raw_display = request.get("display")
+        if isinstance(raw_display, str) and raw_display:
+            if not display_ok(raw_display):
+                raise ClipponError("display must be a socket name such as wayland-0")
+            display = raw_display
+        else:
+            display = discover_wayland_display(runtime)
         socket_path = runtime / display
         if not socket_path.is_socket():
             raise ClipponError(f"{socket_path} is not a Wayland socket")
+        if find_virtual_monitor() is None:
+            raise ClipponError(
+                "clippon-virtual-monitor is missing; re-run install-daemon.py"
+            )
         if not VHID_SHIM_PATH.is_file():
             raise ClipponError(
                 f"{VHID_SHIM_PATH} is missing; desktop input cannot be tagged onto seat0"
@@ -307,13 +332,27 @@ class Daemon:
         verbose = bool(request.get("verbose"))
         comm = socket_comm(runtime, display, socket_table())
         capture = capture_for_comm(comm)
-        note("clip", "desktop %s owned by %s, capture %s", display, comm or "unknown", capture)
+        if capture != "kwin":
+            raise ClipponError(
+                f"virtual desktop mode requires KWin Wayland (socket {display} is owned by {comm or 'unknown'})"
+            )
+        raw_res = request.get("resolution") if isinstance(request.get("resolution"), str) else ""
+        mode = resolve_desktop_mode(raw_res, display, runtime)
+        requested_res = mode.format_res()
+        note(
+            "clip",
+            "desktop %s owned by %s, creating virtual monitor %s",
+            display,
+            comm or "unknown",
+            requested_res,
+        )
         status = self._call({"op": "status"})
         raw = status.get("instances")
         if isinstance(raw, dict) and name in raw:
             rec = raw[name]
             if isinstance(rec, dict) and isinstance(rec.get("pid"), int) and alive(rec["pid"]):
-                current = read_meta(instance_dir(state_home(), name)).get("desktop")
+                meta = read_meta(instance_dir(state_home(), name))
+                current = meta.get("output") or meta.get("desktop")
                 shown = current if isinstance(current, str) and current else "running"
                 raise ClipponError(
                     f"desktop is already on ({shown} as pid {rec['pid']}); "
@@ -333,7 +372,7 @@ class Daemon:
                 directory,
                 name,
                 ["desktop"],
-                "",
+                requested_res,
                 "",
                 "disabled",
                 managed_tray("auto"),
@@ -344,7 +383,7 @@ class Daemon:
                 encoder=encoder,
                 rc=rc,
                 desktop=display,
-                capture=capture,
+                capture="kwin",
             )
             trust_instance(directory, identity, name)
             log_path.touch(exist_ok=True)
@@ -352,7 +391,7 @@ class Daemon:
                 {
                     "op": "spawn",
                     "name": name,
-                    "argv": clippon_desktop_argv(display, verbose),
+                    "argv": clippon_desktop_argv(display, verbose=verbose, resolution=requested_res),
                     "env": _child_env("", "disabled", managed_tray("auto"), {}),
                     "stdout": str(log_path),
                 }
@@ -364,14 +403,45 @@ class Daemon:
         if not isinstance(pid, int):
             self._destroy_quiet(name)
             raise ClipponError("clippon-net did not return a pid")
+
+        output_name = ""
+        actual_res = requested_res
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            meta = read_meta(directory)
+            found_output = meta.get("output")
+            if isinstance(found_output, str) and found_output:
+                output_name = found_output
+                found_res = meta.get("resolution")
+                if isinstance(found_res, str) and found_res:
+                    actual_res = found_res
+                break
+            time.sleep(0.1)
+            if not alive(pid):
+                detail = _desktop_failure_detail(directory, log_path)
+                self._destroy_quiet(name)
+                message = "desktop exited immediately"
+                if detail:
+                    message = f"{message}\n{detail}"
+                raise ClipponError(message)
+
+        if not output_name:
+            detail = _desktop_failure_detail(directory, log_path)
+            self.stop(name)
+            message = "desktop timed out waiting for virtual monitor"
+            if detail:
+                message = f"{message}\n{detail}"
+            raise ClipponError(message)
+
         time.sleep(0.5)
         if not alive(pid):
-            detail = _tail(log_path)
+            detail = _desktop_failure_detail(directory, log_path)
             self._destroy_quiet(name)
             message = "desktop exited immediately"
             if detail:
                 message = f"{message}\n{detail}"
             raise ClipponError(message)
+
         listed = self.list_instances()
         ip = ""
         for row in listed["instances"]:  # type: ignore[union-attr]
@@ -381,8 +451,8 @@ class Daemon:
         return {
             "ok": True,
             "message": (
-                f"desktop on {display} pid {pid} at {ip}, ports from {port}, "
-                f"capture {capture}, encoder {encoder}, rc {rc}; "
+                f"desktop on {output_name} ({actual_res}) via {display}, pid {pid} at {ip}, "
+                f"ports from {port}, capture kwin, encoder {encoder}, rc {rc}; "
                 f"application {name}, input seat0, session audio"
             ),
             "name": name,
@@ -391,7 +461,9 @@ class Daemon:
             "port": port,
             "lan": lan,
             "display": display,
-            "capture": capture,
+            "output": output_name,
+            "resolution": actual_res,
+            "capture": "kwin",
         }
 
     def desktop_off(self) -> dict[str, object]:
@@ -556,6 +628,19 @@ def _tail(path: Path) -> str:
     except OSError:
         return ""
     return "\n".join(lines[-20:])
+
+
+def _desktop_failure_detail(directory: Path, spawn_log: Path) -> str:
+    parts: list[str] = []
+    for label, path in (
+        ("spawn", spawn_log),
+        ("vmon", directory / "vmon-latest.log"),
+        ("sunshine", directory / "sunshine-latest.log"),
+    ):
+        text = _tail(path)
+        if text:
+            parts.append(f"[{label}]\n{text}")
+    return "\n".join(parts)
 
 
 def _peer_uid(conn: socket.socket) -> int:

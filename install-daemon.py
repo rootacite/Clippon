@@ -24,9 +24,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from clippon.config import SHIM_PATH, UDEV_RULE_PATH, VHID_SHIM_PATH
+from clippon.config import SHIM_PATH, UDEV_RULE_PATH, VHID_SHIM_PATH, VIRTUAL_MONITOR_PATH
 from clippon.log import error, note, setup_logging, warn
 from clippon.units import system_unit, user_unit
+from clippon.virtual_monitor import SYSTEM_DESKTOP_FILE, desktop_entry_text
 from install import InstallError, arch_name, as_root, as_user, run, user_home
 
 ADDR_SOURCE = ROOT / "assets" / "sunshine_addr.c"
@@ -38,6 +39,10 @@ SEAT_SHIM_INSTALL = SHIM_PATH
 SEAT_SHIM_SOURCE_INSTALL = Path("/usr/local/src/libseat-seat-cage/seat_shim.c")
 VHID_SOURCE = ROOT / "assets" / "vhid_name.c"
 VHID_INSTALL = VHID_SHIM_PATH
+VMON_SOURCE = ROOT / "assets" / "virtual_monitor.c"
+VMON_PROTO = ROOT / "assets" / "zkde-screencast-unstable-v1.xml"
+VMON_INSTALL = VIRTUAL_MONITOR_PATH
+VMON_DESKTOP_INSTALL = SYSTEM_DESKTOP_FILE
 SEAT_TAG_SOURCE = ROOT / "assets" / "clippon-seat-tag"
 SEAT_TAG_INSTALL = Path("/usr/local/libexec/clippon-seat-tag")
 UDEV_SOURCE = ROOT / "assets" / "99-sunshine-cage.rules"
@@ -90,6 +95,7 @@ def install(dry_run: bool) -> None:
     install_addr_shim(dry_run)
     install_cursor_shim(dry_run)
     install_vhid_shim(dry_run)
+    install_virtual_monitor(dry_run)
     install_seat_tag(dry_run)
     install_udev(dry_run)
     install_owner(account, dry_run)
@@ -125,6 +131,8 @@ def ensure_tools(dry_run: bool) -> None:
         missing.append("iptables")
     if shutil.which("gcc") is None:
         missing.append("gcc")
+    if shutil.which("wayland-scanner") is None:
+        missing.append("wayland")
     # The gateway screenshots each instance for its box art.
     if shutil.which("grim") is None:
         missing.append("grim")
@@ -138,7 +146,7 @@ def ensure_tools(dry_run: bool) -> None:
         if shutil.which(binary) is None:
             raise InstallError(f"{binary} is not on PATH")
     if not missing:
-        note("inst", "nft, iptables, gcc, grim, cryptography, pyOpenSSL and Pillow present")
+        note("inst", "nft, iptables, gcc, wayland-scanner, grim, cryptography, pyOpenSSL and Pillow present")
         return
     note("inst", "pacman will install %s", ", ".join(missing))
     run(as_root(["pacman", "-S", "--needed", "--noconfirm", *missing]), dry_run=dry_run)
@@ -256,6 +264,71 @@ def install_vhid_shim(dry_run: bool) -> None:
         run(as_root(["install", "-Dm644", str(built), str(staged)]), dry_run=False)
         run(as_root(["mv", "-f", str(staged), str(VHID_INSTALL)]), dry_run=False)
     note("inst", "shim  %s", VHID_INSTALL)
+
+
+def install_virtual_monitor(dry_run: bool) -> None:
+    if not VMON_SOURCE.is_file():
+        raise InstallError(f"virtual monitor source is missing: {VMON_SOURCE}")
+    if not VMON_PROTO.is_file():
+        raise InstallError(f"virtual monitor protocol XML is missing: {VMON_PROTO}")
+    note("inst", "building KWin virtual monitor helper")
+    if dry_run:
+        note("inst", "$ wayland-scanner client-header %s zkde-screencast-unstable-v1-client-protocol.h", VMON_PROTO)
+        note("inst", "$ wayland-scanner private-code %s zkde-screencast-unstable-v1-client-protocol.c", VMON_PROTO)
+        note("inst", "$ gcc -O2 -Wall -Wextra -o clippon-virtual-monitor %s zkde-screencast-unstable-v1-client-protocol.c -lwayland-client -lm", VMON_SOURCE)
+        note("inst", "would install %s", VMON_INSTALL)
+        note("inst", "would install %s", VMON_DESKTOP_INSTALL)
+        return
+    if shutil.which("wayland-scanner") is None:
+        raise InstallError("wayland-scanner is not on PATH")
+    if shutil.which("gcc") is None:
+        raise InstallError("gcc is not on PATH")
+    with tempfile.TemporaryDirectory(prefix="clippon-vmon-") as temporary:
+        tmp = Path(temporary)
+        proto_h = tmp / "zkde-screencast-unstable-v1-client-protocol.h"
+        proto_c = tmp / "zkde-screencast-unstable-v1-client-protocol.c"
+        built = tmp / "clippon-virtual-monitor"
+        run(
+            ["wayland-scanner", "client-header", str(VMON_PROTO), str(proto_h)],
+            dry_run=False,
+        )
+        run(
+            ["wayland-scanner", "private-code", str(VMON_PROTO), str(proto_c)],
+            dry_run=False,
+        )
+        run(
+            [
+                "gcc",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-I",
+                str(tmp),
+                "-o",
+                str(built),
+                str(VMON_SOURCE),
+                str(proto_c),
+                "-lwayland-client",
+                "-lm",
+            ],
+            dry_run=False,
+        )
+        staged = VMON_INSTALL.with_name(VMON_INSTALL.name + ".new")
+        run(as_root(["install", "-Dm755", str(built), str(staged)]), dry_run=False)
+        run(as_root(["mv", "-f", str(staged), str(VMON_INSTALL)]), dry_run=False)
+        desktop_src = tmp / "clippon-virtual-monitor.desktop"
+        desktop_src.write_text(desktop_entry_text(VMON_INSTALL), encoding="utf-8")
+        desktop_staged = VMON_DESKTOP_INSTALL.with_name(VMON_DESKTOP_INSTALL.name + ".new")
+        run(as_root(["install", "-Dm644", str(desktop_src), str(desktop_staged)]), dry_run=False)
+        run(as_root(["mv", "-f", str(desktop_staged), str(VMON_DESKTOP_INSTALL)]), dry_run=False)
+    if shutil.which("kbuildsycoca6") is not None:
+        subprocess.run(
+            as_user(["kbuildsycoca6"]),
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    note("inst", "helper %s", VMON_INSTALL)
 
 
 def install_seat_tag(dry_run: bool) -> None:

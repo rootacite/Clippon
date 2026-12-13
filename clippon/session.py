@@ -23,7 +23,13 @@ from clippon.cage import (
     wayland_names,
 )
 from clippon.config import ClipponError, Config
-from clippon.instance import HOST_VHID_TAG, instance_dir, instance_seat, state_home
+from clippon.instance import (
+    HOST_VHID_TAG,
+    instance_dir,
+    instance_seat,
+    set_instance_output,
+    state_home,
+)
 from clippon.log import add_log_file, block, debug, error, note, warn
 from clippon.preflight import check
 from clippon.proc import RemoteProcess, kill, reap, shell_status, signal_group, terminate, wait_gone
@@ -35,6 +41,14 @@ from clippon.sunshine import (
     start_sunshine_in_netns,
     tray_plan,
 )
+from clippon.virtual_monitor import (
+    DesktopMode,
+    VirtualMonitor,
+    configure_virtual_output_mode,
+    ensure_kwin_permission,
+    find_virtual_monitor,
+    resolve_desktop_mode,
+)
 
 
 class Session:
@@ -43,6 +57,7 @@ class Session:
         self.cage: subprocess.Popen[bytes] | None = None
         self.sun: subprocess.Popen[bytes] | RemoteProcess | None = None
         self.audio: AudioInstance | None = None
+        self.vmon: VirtualMonitor | None = None
         self._cleaning = False
         self._handles: dict[str, BinaryIO] = {}
         self._log_paths: dict[str, Path] = {}
@@ -82,6 +97,8 @@ class Session:
         if self.cfg.desktop:
             if self.sun is not None and self.sun.poll() is None:
                 terminate(self.sun.pid)
+            elif self.vmon is not None and self.vmon.poll() is None:
+                terminate(self.vmon.pid)
             raise SystemExit(code)
         if self.cage is not None and self.cage.poll() is None:
             terminate(self.cage.pid)
@@ -93,13 +110,14 @@ class Session:
         except OSError as exc:
             raise ClipponError(f"cannot create log directory {self.cfg.log_dir}: {exc}") from exc
         stamp = time.strftime("%Y%m%d-%H%M%S")
-        for kind in ("cage", "sunshine", "audio", "clippon"):
+        stream_kinds = ("vmon", "sunshine") if self.cfg.desktop else ("cage", "sunshine", "audio")
+        for kind in (*stream_kinds, "clippon"):
             path = self.cfg.log_dir / f"{kind}-{stamp}.log"
             self._log_paths[kind] = path
             _symlink(path, self.cfg.log_dir / f"{kind}-latest.log")
         add_log_file(self._log_paths["clippon"])
         try:
-            for kind in ("cage", "sunshine", "audio"):
+            for kind in stream_kinds:
                 self._handles[kind] = open(self._log_paths[kind], "ab", buffering=0)
         except OSError as exc:
             raise ClipponError(f"cannot open log file: {exc}") from exc
@@ -123,16 +141,38 @@ class Session:
         return audio.child_env(), "private"
 
     def _run_desktop(self) -> int:
-        """Capture one existing compositor. No cage, no private audio."""
+        """Create an isolated KWin virtual monitor and stream only that output."""
         socket_path = self.cfg.runtime_dir / self.cfg.desktop
         if not socket_path.is_socket():
             raise ClipponError(f"{socket_path} is not a Wayland socket")
+        binary = find_virtual_monitor(self.cfg.virtual_monitor)
+        if binary is None:
+            raise ClipponError(
+                "clippon-virtual-monitor is missing; re-run install-daemon.py"
+            )
+        mode = resolve_desktop_mode(self.cfg.resolution, self.cfg.desktop, self.cfg.runtime_dir)
+        ensure_kwin_permission(binary)
+        self.vmon = VirtualMonitor()
+        output_name = self.vmon.start(
+            binary,
+            self.cfg.desktop,
+            self.cfg.runtime_dir,
+            mode,
+            self._handles["vmon"],
+            instance=self.cfg.instance or "desktop",
+        )
+        actual = configure_virtual_output_mode(
+            output_name, mode, self.cfg.desktop, self.cfg.runtime_dir
+        )
+        conf = self._sunshine_config()
+        if conf is not None:
+            set_instance_output(conf.parent, output_name, actual.format_res())
         note("audio", "using the session audio stack")
         note("seat", "virtual input tagged %s, read by seat0", HOST_VHID_TAG)
         plan = self._start_sunshine(self.cfg.desktop, {})
         self._warn_if_sunshine_unhappy()
-        self._announce_desktop(plan)
-        status = self._wait_for_sunshine()
+        self._announce_desktop(plan, output_name, actual)
+        status = self._wait_for_desktop()
         note("sun", "exited (status %s), desktop off", status)
         return status
 
@@ -266,19 +306,45 @@ class Session:
         rows.append(f"stop     Ctrl-C  (or kill {self.cage.pid})")
         block("ready\n" + "\n".join(rows))
 
-    def _announce_desktop(self, plan: TrayPlan) -> None:
+    def _announce_desktop(
+        self, plan: TrayPlan, output_name: str = "", mode: DesktopMode | None = None
+    ) -> None:
         assert self.sun is not None
         rows = [
             f"desktop  {self.cfg.desktop}",
             f"instance {self.cfg.instance}",
-            f"sunshine {self.sun.pid}",
-            "input    seat0",
-            "audio    session stack",
-            f"tray     {plan.note}",
-            f"logs     {self._log_paths['sunshine']}",
-            "stop     clipponctl desktop off",
         ]
+        if output_name:
+            rows.append(f"output   {output_name}")
+        if mode is not None:
+            rows.append(f"mode     {mode.format_res()}")
+        if self.vmon is not None and self.vmon.proc is not None:
+            rows.append(f"vmon     {self.vmon.pid}")
+        rows.extend(
+            [
+                f"sunshine {self.sun.pid}",
+                "input    seat0",
+                "audio    session stack",
+                f"tray     {plan.note}",
+                f"logs     {self._log_paths['sunshine']}",
+                "stop     clipponctl desktop off",
+            ]
+        )
         block("ready\n" + "\n".join(rows))
+
+    def _wait_for_desktop(self) -> int:
+        assert self.sun is not None
+        while True:
+            code = self.sun.poll()
+            if code is not None:
+                return shell_status(code)
+            if self.vmon is not None:
+                vcode = self.vmon.poll()
+                if vcode is not None:
+                    status = shell_status(vcode)
+                    warn("vmon", "virtual monitor exited (status %s), stopping sunshine", status)
+                    return status or 1
+            time.sleep(0.2)
 
     def _wait_for_sunshine(self) -> int:
         assert self.sun is not None
@@ -306,6 +372,8 @@ class Session:
             if self.cage is not None and self.cage.poll() is None:
                 terminate(self.cage.pid)
             self._stop_sunshine()
+            if self.vmon is not None:
+                self.vmon.stop()
             if self.audio is not None:
                 self.audio.stop()
             if self.cage is not None:
@@ -353,6 +421,8 @@ class Session:
             kill(self.cage.pid)
         if self.sun is not None and self.sun.poll() is None:
             kill(self.sun.pid)
+        if self.vmon is not None and self.vmon.poll() is None:
+            kill(self.vmon.pid)
         if self.audio is not None:
             for proc in list(self.audio.procs):
                 if proc.poll() is None:

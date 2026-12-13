@@ -221,7 +221,8 @@ def kill_instance_leftovers(instance: str) -> int:
         on_seat = process_env_value(pid, "CLIPPON_SEAT") == seat
         runtime = process_env_value(pid, "PIPEWIRE_RUNTIME_DIR")
         on_audio = runtime is not None and runtime.endswith(audio_suffix)
-        if on_seat or on_audio:
+        on_vmon = process_env_value(pid, "CLIPPON_VMON_INSTANCE") == instance
+        if on_seat or on_audio or on_vmon:
             stopped += _kill_group(pid)
     if stopped:
         note("net", "stopped %s leftover process(es) of %s", stopped, instance)
@@ -246,6 +247,9 @@ def leftover_instances(live: set[str]) -> dict[str, int]:
             folder = runtime.rsplit("/", 1)[-1]
             if folder.startswith("cage-audio-"):
                 names.add(folder[len("cage-audio-") :])
+        vmon = process_env_value(pid, "CLIPPON_VMON_INSTANCE")
+        if vmon:
+            names.add(vmon)
         for name in names:
             if not name or name in live:
                 continue
@@ -293,6 +297,8 @@ def _netns_names() -> list[str]:
 def alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
+    except PermissionError:
+        return True
     except OSError:
         return False
     return True

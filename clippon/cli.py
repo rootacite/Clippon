@@ -14,7 +14,7 @@ def main(argv: list[str] | None = None) -> int:
         argv = sys.argv[1:]
     setup_logging(False)
     if argv and argv[0] == "desktop":
-        error("clip", "use clipponctl desktop on WAYLAND")
+        error("clip", "use clipponctl desktop on [--res ...]")
         return 2
     try:
         cfg = parse_args(argv)

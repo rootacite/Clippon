@@ -132,14 +132,15 @@ To run one session without the daemon, on the host network:
 clippon --res 1920x1080 -- /path/to/program
 ```
 
-To stream the compositor you are sitting at, name its Wayland socket. That session is the instance `desktop`. It does not start cage. Client input is tagged onto seat0, so the compositor reads it, and audio uses that session's PipeWire.
+To stream an isolated desktop virtual screen on the host KWin session without touching the physical primary display, run `desktop on`. The host KWin Wayland socket is auto-detected (or can be named explicitly), and `--res AxB[@C[Hz]]` defaults to the primary monitor's current resolution and refresh rate. Clippon creates a dedicated KWin virtual output via `zkde_screencast_unstable_v1` (without starting VNC), configures its mode, and points Sunshine exclusively at that virtual output. Client input is tagged onto seat0, and audio uses that session's PipeWire.
 
 ```bash
-clipponctl desktop on wayland-0
+clipponctl desktop on
+clipponctl desktop on --res 1920x1080@120Hz
 clipponctl desktop off
 ```
 
-`wayland-0` is the socket name under `$XDG_RUNTIME_DIR`. While it is on, Moonlight lists one Application named `desktop`, reached through the gateway like any other session. `off` stops the instance and that Application leaves the list. KWin is captured with Sunshine's kwin backend; any other compositor on that socket is captured with wlr. A second `on` while one is running is refused.
+While it is on, Moonlight lists one Application named `desktop`, reached through the gateway like any other session. `off` stops Sunshine first and removes the virtual monitor, and that Application leaves the list. A second `on` while one is running is refused.
 
 ### Pair with Moonlight, then open an Application
 
@@ -158,8 +159,8 @@ The application list then contains one entry per session, named after the sessio
 | Command | What it does |
 | --- | --- |
 | `clippon [--verbose] [--res AxB[@C[Hz]]] [--env K=V]... [--] <command>` | Run one session in the foreground, on the host network. |
-| `clipponctl desktop on [--verbose] [--encoder vaapi\|vulkan\|soft] [--rc cbr\|vbr] WAYLAND` | Stream that Wayland socket as the Application `desktop`. Input goes to seat0, audio uses the session stack. |
-| `clipponctl desktop off` | Stop the desktop session and drop that Application. |
+| `clipponctl desktop on [--verbose] [--res AxB[@C[Hz]]] [--encoder vaapi\|vulkan\|soft] [--rc cbr\|vbr] [WAYLAND]` | Create an isolated KWin virtual monitor (defaulting to the primary screen's mode and auto-detected KWin socket) and stream it as the Application `desktop`. |
+| `clipponctl desktop off` | Stop the desktop session and remove the virtual monitor. |
 | `clipponctl start NAME [--verbose] [--res ...] [--encoder vaapi\|vulkan\|soft] [--rc cbr\|vbr] [--env K=V]... [--] <command>` | Create a session in its own namespace and start it. |
 | `clipponctl start --quick [--res ...] [--encoder ...] [--rc ...] [--env K=V]... [--] <command>` | Start with the saved preset. The session name is the command's file name unless a NAME is written first. |
 | `clipponctl set-quick [--res ...] [--encoder ...] [--rc ...] [--env K=V]...` | Print the `--quick` preset, or replace the parts you name. |
@@ -204,6 +205,8 @@ A name given this way beats the same name in the daemon's environment. The sessi
 | `/var/lib/clippon/owner.json` | The user allowed to talk to the helper. |
 | `/run/user/<uid>/cage-audio-<name>/` | A session's private PipeWire runtime directory. |
 | `/usr/local/lib/lib{seat_seat_cage,wlr_cursor_map,clippon_vhid_name}.so` | Shims for the seat name, the cursor mapping and the device tags. |
+| `/usr/local/libexec/clippon-virtual-monitor` | Native Wayland helper that creates the KWin virtual output via `zkde_screencast_unstable_v1`. |
+| `/usr/share/applications/clippon-virtual-monitor.desktop` | KWin permission entry allowing `clippon-virtual-monitor` to bind `zkde_screencast_unstable_v1`. |
 | `/usr/local/libexec/clippon-seat-tag` | The udev helper that maps a device tag to a seat. |
 | `/etc/udev/rules.d/99-sunshine-cage.rules` | The rule that calls it. |
 | `/usr/local/lib/clippon/sunshine` | The capability-free copy of Sunshine the helper spawns. |

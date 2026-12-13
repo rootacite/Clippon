@@ -14,6 +14,7 @@ SHIM_PATH = Path("/usr/local/lib/libseat_seat_cage.so")
 ADDR_SHIM_PATH = Path("/usr/local/lib/libsunshine_addr.so")
 CURSOR_SHIM_PATH = Path("/usr/local/lib/libwlr_cursor_map.so")
 VHID_SHIM_PATH = Path("/usr/local/lib/libclippon_vhid_name.so")
+VIRTUAL_MONITOR_PATH = Path("/usr/local/libexec/clippon-virtual-monitor")
 UDEV_RULE_PATH = Path("/etc/udev/rules.d/99-sunshine-cage.rules")
 DEFAULT_RES = "2560x1440@120Hz"
 DEFAULT_SINK = "cage-sink"
@@ -67,12 +68,12 @@ instance, so its sound goes to a sink inside that instance (STREAM_SINK, before
 a session starts). Sunshine captures the virtual sink it swaps the default to,
 and none of this is visible to the host's audio stack.
 
-The main desktop is a clipponctl command. It does not start cage:
+The main desktop virtual monitor is a clipponctl command. It does not start cage:
 
-  clipponctl desktop on wayland-0
+  clipponctl desktop on [--res AxB[@C[Hz]]] [WAYLAND]
   clipponctl desktop off
 
-`wayland-0` is the socket name of the compositor you are sitting at.
+WAYLAND is optional (auto-detected from the host KWin session).
 `clipponctl desktop --help` explains it. While it is on, Moonlight lists one
 Application named desktop.
 
@@ -108,6 +109,7 @@ class Config:
     cursor_shim: Path = CURSOR_SHIM_PATH
     vhid_shim: Path = VHID_SHIM_PATH
     udev_rule: Path = UDEV_RULE_PATH
+    virtual_monitor: Path = VIRTUAL_MONITOR_PATH
 
     @property
     def audio_enabled(self) -> bool:
@@ -215,7 +217,7 @@ def parse_args(argv: list[str], environ: Mapping[str, str] | None = None) -> Con
             f"(got {desktop!r})"
         )
     if desktop and not instance:
-        raise ClipponError("use `clipponctl desktop on WAYLAND` to stream the desktop")
+        raise ClipponError("use `clipponctl desktop on` to stream a virtual desktop")
     if desktop and args:
         raise ClipponError("desktop capture does not take a command")
     if not desktop and not args:
@@ -226,7 +228,15 @@ def parse_args(argv: list[str], environ: Mapping[str, str] | None = None) -> Con
         except ValueError as exc:
             raise ClipponError(str(exc)) from exc
 
-    if res_set:
+    if desktop:
+        if res_set:
+            from clippon.virtual_monitor import parse_desktop_res
+
+            parse_desktop_res(res_opt)
+            resolution = res_opt
+        else:
+            resolution = ""
+    elif res_set:
         resolution = res_opt
     elif "STREAM_RES" in env:
         resolution = env["STREAM_RES"]

@@ -8,6 +8,7 @@ import subprocess
 from clippon.config import Config, ClipponError
 from clippon.desktop import seat_routing_warnings
 from clippon.log import warn
+from clippon.virtual_monitor import find_virtual_monitor
 
 _REQUIRED = ("cage", "sunshine", "env", "sh")
 
@@ -66,12 +67,18 @@ def check(cfg: Config) -> None:
 
 
 def _check_desktop(cfg: Config) -> None:
-    """The host compositor is the display. Cage and its seat shim are not involved."""
+    """KWin virtual-monitor desktop mode. Cage and its seat shim are not involved."""
     if not _have("sunshine"):
         raise ClipponError("sunshine is not in PATH")
     socket = cfg.runtime_dir / cfg.desktop
     if not socket.is_socket():
         raise ClipponError(f"{socket} is not a Wayland socket")
+    if find_virtual_monitor(cfg.virtual_monitor) is None:
+        raise ClipponError(
+            "clippon-virtual-monitor is missing; re-run install-daemon.py"
+        )
+    if not _have("kscreen-doctor"):
+        warn("vmon", "kscreen-doctor is not in PATH; virtual output refresh rate will stay at default")
     if not cfg.vhid_shim.is_file():
         raise ClipponError(
             f"{cfg.vhid_shim} is missing; desktop input cannot be tagged onto seat0"

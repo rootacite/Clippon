@@ -917,6 +917,9 @@ class SpawnCommandTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--desktop") + 1], "wayland-0")
         self.assertNotIn("--", argv)
         self.assertIn("--verbose", argv)
+        with_res = clippon_desktop_argv("wayland-1", False, "1920x1080@120Hz")
+        self.assertEqual(with_res[with_res.index("--res") + 1], "1920x1080@120Hz")
+        self.assertNotIn("--verbose", with_res)
 
     def test_managed_sunshine_env_keeps_sunshine_off_the_system_bus(self) -> None:
         env = managed_env()
@@ -1315,18 +1318,158 @@ class DesktopCommandTests(unittest.TestCase):
         on = parse_ctl(["desktop", "on", "--encoder", "soft", "wayland-1"], environ={"HOME": "/home/me"})
         self.assertEqual(on["op"], "desktop-on")
         self.assertEqual(on["display"], "wayland-1")
+        self.assertEqual(on["resolution"], "")
         self.assertEqual(on["encoder"], "soft")
         self.assertEqual(on["rc"], "cbr")
         self.assertFalse(on["verbose"])
         self.assertEqual(parse_desktop(["on", "--encoder", "soft", "wayland-1"]), on)
         self.assertEqual(parse_desktop(["on", "--rc", "vbr", "wayland-1"])["rc"], "vbr")
+
+        auto = parse_desktop(["on"])
+        self.assertEqual(auto["op"], "desktop-on")
+        self.assertEqual(auto["display"], "")
+        self.assertEqual(auto["resolution"], "")
+
+        res_only = parse_desktop(["on", "--res", "1920x1080@120Hz"])
+        self.assertEqual(res_only["display"], "")
+        self.assertEqual(res_only["resolution"], "1920x1080@120Hz")
+        self.assertEqual(parse_desktop(["on", "--res=1280x720"])["resolution"], "1280x720")
+
         with self.assertRaises(ClipponError):
             parse_desktop(["on", "--rc", "cqp", "wayland-1"])
         off = parse_ctl(["desktop", "off"])
         self.assertEqual(off, {"op": "desktop-off"})
-        for argv in (["on"], ["on", "wayland-0", "wayland-1"], ["on", "/tmp/wayland-0"], ["off", "now"]):
+        for argv in (
+            ["on", "wayland-0", "wayland-1"],
+            ["on", "/tmp/wayland-0"],
+            ["on", "--res"],
+            ["on", "--res="],
+            ["on", "--res", "1080p"],
+            ["on", "--res", "0x1080"],
+            ["on", "--res", "1920x1080@0Hz"],
+            ["off", "now"],
+        ):
             with self.assertRaises(ClipponError):
                 parse_desktop(argv)
+
+    def test_discover_wayland_display_priority_and_filtering(self) -> None:
+        import socket as pysock
+
+        from clippon.desktop import discover_wayland_display
+
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            s1 = pysock.socket(pysock.AF_UNIX, pysock.SOCK_STREAM)
+            s2 = pysock.socket(pysock.AF_UNIX, pysock.SOCK_STREAM)
+            try:
+                s1.bind(str(runtime / "wayland-1"))
+                s2.bind(str(runtime / "wayland-2"))
+
+                self.assertEqual(
+                    discover_wayland_display(
+                        runtime,
+                        environ={"WAYLAND_DISPLAY": "wayland-2"},
+                        systemd_env="WAYLAND_DISPLAY=wayland-1\n",
+                        table="",
+                    ),
+                    "wayland-1",
+                )
+                self.assertEqual(
+                    discover_wayland_display(
+                        runtime,
+                        environ={"WAYLAND_DISPLAY": "wayland-2"},
+                        systemd_env="",
+                        table="",
+                    ),
+                    "wayland-2",
+                )
+                me = os.getpid()
+                table = f'u_str LISTEN 0 0 {runtime}/wayland-2 1 users:(("kwin_wayland",pid={me},fd=3))\n'
+                with mock.patch("clippon.desktop.socket_comm", return_value="kwin_wayland"):
+                    self.assertEqual(
+                        discover_wayland_display(runtime, environ={}, systemd_env="", table=table),
+                        "wayland-2",
+                    )
+                with mock.patch("clippon.desktop.socket_comm", return_value="cage"):
+                    with self.assertRaises(ClipponError):
+                        discover_wayland_display(
+                            runtime,
+                            environ={"WAYLAND_DISPLAY": "wayland-1"},
+                            systemd_env="",
+                            table="",
+                        )
+            finally:
+                s1.close()
+                s2.close()
+
+    def test_primary_output_and_desktop_mode_resolution(self) -> None:
+        from clippon.virtual_monitor import (
+            DesktopMode,
+            desktop_entry_text,
+            normalize_hz,
+            parse_ready_line,
+            primary_output_mode,
+            resolve_desktop_mode,
+        )
+
+        self.assertEqual(normalize_hz(143.99899), 144.0)
+        self.assertEqual(normalize_hz(59.94), 59.94)
+        self.assertEqual(parse_ready_line("READY output=Virtual-clippon node=42\n"), ("Virtual-clippon", 42))
+        self.assertIsNone(parse_ready_line("unrelated output"))
+
+        entry = desktop_entry_text(Path("/usr/local/libexec/clippon-virtual-monitor"))
+        self.assertIn("Exec=/usr/local/libexec/clippon-virtual-monitor", entry)
+        self.assertIn("X-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1", entry)
+
+        outputs = [
+            {
+                "name": "Virtual-clippon",
+                "connected": True,
+                "enabled": True,
+                "priority": 1,
+                "currentModeId": "1",
+                "modes": [{"id": "1", "size": {"width": 1280, "height": 720}, "refreshRate": 60.0}],
+            },
+            {
+                "name": "DP-1",
+                "connected": True,
+                "enabled": True,
+                "priority": 2,
+                "currentModeId": "1",
+                "modes": [{"id": "1", "size": {"width": 1920, "height": 1080}, "refreshRate": 60.0}],
+            },
+            {
+                "name": "HDMI-A-1",
+                "connected": True,
+                "enabled": True,
+                "priority": 1,
+                "currentModeId": "2",
+                "modes": [{"id": "2", "size": {"width": 2560, "height": 1440}, "refreshRate": 143.99899}],
+            },
+        ]
+        primary = primary_output_mode(outputs)
+        self.assertEqual(primary, DesktopMode(2560, 1440, 144.0))
+        self.assertEqual(primary.format_res(), "2560x1440@144Hz")
+        self.assertEqual(primary.refresh_mhz, 144000)
+
+        self.assertEqual(
+            resolve_desktop_mode("", "wayland-1", Path("/run/user/1000"), outputs=outputs),
+            DesktopMode(2560, 1440, 144.0),
+        )
+        self.assertEqual(
+            resolve_desktop_mode("1920x1080", "wayland-1", Path("/run/user/1000"), outputs=outputs),
+            DesktopMode(1920, 1080, 144.0),
+        )
+        self.assertEqual(
+            resolve_desktop_mode("1920x1080@120Hz", "wayland-1", Path("/run/user/1000"), outputs=outputs),
+            DesktopMode(1920, 1080, 120.0),
+        )
+        self.assertEqual(
+            resolve_desktop_mode("1920x1080", "wayland-1", Path("/run/user/1000"), outputs=[]),
+            DesktopMode(1920, 1080, 60.0),
+        )
+        with self.assertRaises(ClipponError):
+            resolve_desktop_mode("", "wayland-1", Path("/run/user/1000"), outputs=[])
 
     def test_kwin_is_the_only_compositor_that_selects_kwin_capture(self) -> None:
         from clippon.desktop import capture_for_comm, socket_comm
@@ -1346,9 +1489,20 @@ class DesktopCommandTests(unittest.TestCase):
         self.assertEqual(socket_comm(Path("/run/user/1000"), "wayland-2", table), comm)
         self.assertEqual(socket_comm(Path("/run/user/1000"), "wayland-9", table), "")
 
-    def test_list_shows_the_socket_instead_of_a_program(self) -> None:
+    def test_list_shows_the_virtual_output_or_socket(self) -> None:
         from clippon.daemon import listed_command
 
+        self.assertEqual(
+            listed_command(
+                {
+                    "command": ["desktop"],
+                    "desktop": "wayland-1",
+                    "output": "Virtual-clippon",
+                    "resolution": "1920x1080@120Hz",
+                }
+            ),
+            ["desktop", "Virtual-clippon", "1920x1080@120Hz"],
+        )
         self.assertEqual(
             listed_command({"command": ["desktop"], "desktop": "wayland-0"}),
             ["desktop", "wayland-0"],
@@ -1361,12 +1515,23 @@ class DesktopCommandTests(unittest.TestCase):
             environ={"HOME": "/home/me", "XDG_RUNTIME_DIR": "/run/user/1"},
         )
         self.assertEqual(cfg.desktop, "wayland-0")
+        self.assertEqual(cfg.resolution, "")
         self.assertEqual(cfg.command, ())
+        cfg_res = parse_args(
+            ["--instance", "desktop", "--desktop", "wayland-0", "--res", "1920x1080@120Hz"],
+            environ={"HOME": "/home/me", "XDG_RUNTIME_DIR": "/run/user/1", "STREAM_RES": "2560x1440@144Hz"},
+        )
+        self.assertEqual(cfg_res.resolution, "1920x1080@120Hz")
         with self.assertRaises(ClipponError):
             parse_args(["--desktop", "wayland-0"], environ={"HOME": "/home/me"})
         with self.assertRaises(ClipponError):
             parse_args(
                 ["--instance", "desktop", "--desktop", "wayland-0", "--", "kitty"],
+                environ={"HOME": "/home/me"},
+            )
+        with self.assertRaises(ClipponError):
+            parse_args(
+                ["--instance", "desktop", "--desktop", "wayland-0", "--res", ""],
                 environ={"HOME": "/home/me"},
             )
 
@@ -1407,27 +1572,53 @@ class DesktopCommandTests(unittest.TestCase):
             env = Session(cfg)._sunshine_env()
         self.assertEqual(env["CLIPPON_VHID_TAG"], "@host")
 
-    def test_desktop_sunshine_conf_selects_the_wayland_backend(self) -> None:
+    def test_desktop_sunshine_conf_selects_the_wayland_backend_and_output(self) -> None:
+        from clippon.instance import set_instance_output
+
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             write_instance(
                 root,
                 "desktop",
                 ["desktop"],
-                "",
+                "1920x1080@120Hz",
                 "",
                 "disabled",
                 "disabled",
                 False,
                 desktop="wayland-0",
                 capture="kwin",
+                output_name="Virtual-clippon",
             )
             text = (root / "sunshine.conf").read_text(encoding="utf-8")
             meta = json_apps(root / "meta.json")
-        self.assertIn("capture = kwin\n", text)
-        self.assertNotIn("audio_sink", text)
-        self.assertEqual(meta["desktop"], "wayland-0")
-        self.assertEqual(meta["capture"], "kwin")
+            self.assertIn("capture = kwin\n", text)
+            self.assertIn("output_name = Virtual-clippon\n", text)
+            self.assertNotIn("audio_sink", text)
+            self.assertEqual(meta["desktop"], "wayland-0")
+            self.assertEqual(meta["capture"], "kwin")
+            self.assertEqual(meta["output"], "Virtual-clippon")
+
+            set_instance_output(root, "Virtual-2", "2560x1440@144Hz")
+            updated_conf = (root / "sunshine.conf").read_text(encoding="utf-8")
+            updated_meta = json_apps(root / "meta.json")
+            self.assertIn("output_name = Virtual-2\n", updated_conf)
+            self.assertNotIn("Virtual-clippon", updated_conf)
+            self.assertEqual(updated_meta["output"], "Virtual-2")
+            self.assertEqual(updated_meta["resolution"], "2560x1440@144Hz")
+
+    def test_leftover_instances_detects_virtual_monitor_marker(self) -> None:
+        from clippon.net_helper import leftover_instances
+
+        with (
+            mock.patch("clippon.net_helper.all_pids", return_value=[99999]),
+            mock.patch(
+                "clippon.net_helper.process_env_value",
+                side_effect=lambda _pid, key: "desktop" if key == "CLIPPON_VMON_INSTANCE" else None,
+            ),
+        ):
+            self.assertEqual(leftover_instances(set()), {"desktop": 1})
+            self.assertEqual(leftover_instances({"desktop"}), {})
 
     def test_start_refuses_the_reserved_desktop_name(self) -> None:
         with self.assertRaises(ClipponError):

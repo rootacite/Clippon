@@ -36,7 +36,8 @@ Usage: clipponctl <command>
   release NAME
   expose NAME
   hide
-  desktop on [--verbose] [--encoder vaapi|vulkan|soft] [--rc cbr|vbr] WAYLAND
+  desktop on [--verbose] [--res AxB[@C[Hz]]] [--encoder vaapi|vulkan|soft]
+             [--rc cbr|vbr] [WAYLAND]
   desktop off
   pin 1234
 
@@ -67,12 +68,13 @@ replaces the whole environment list; leaving it out keeps the saved one.
 Deleting that file restores the built-in preset. set-quick does not talk to
 clippond.
 
-desktop on streams the Wayland compositor that owns WAYLAND (a socket name
-such as wayland-0, under $XDG_RUNTIME_DIR) and lists it as the Application
-named desktop. It does not start cage. Client input is tagged onto seat0, and
-audio uses that session's PipeWire. desktop off stops that instance, and the
-Application leaves the list. A second on while one is running is refused.
-The name desktop is reserved, so start cannot use it.
+desktop on creates an isolated KWin virtual monitor (without touching the
+primary display) and lists it as the Application named desktop. WAYLAND is
+optional and auto-detected from the host KWin session. --res defaults to the
+primary display's resolution and refresh rate. Cage is not started. Client input
+is tagged onto seat0, and audio uses that session's PipeWire. desktop off
+stops Sunshine and removes the virtual monitor. A second on while one is
+running is refused. The name desktop is reserved, so start cannot use it.
 
 clippond must already be running for every other command (systemd --user unit
 clippond.service).
@@ -231,7 +233,7 @@ def _parse_start(argv: list[str], environ: Mapping[str, str] | None) -> dict[str
             rc = DEFAULT_RC
     if name == "desktop":
         raise ClipponError(
-            "desktop is reserved; use `clipponctl desktop on WAYLAND`",
+            "desktop is reserved; use `clipponctl desktop on [--res ...]`",
             code=2,
         )
     return {

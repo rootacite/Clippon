@@ -111,6 +111,7 @@ def sunshine_conf(
     encoder: str = "vaapi",
     capture: str = "",
     rc: str = DEFAULT_RC,
+    output_name: str = "",
 ) -> str:
     """Absolute paths so two instances never share apps or state.
 
@@ -122,7 +123,8 @@ def sunshine_conf(
     from the `--encoder` argument. *capture*, when set, is Sunshine's capture
     backend (`wlr` or `kwin`) so a desktop session follows the named Wayland
     socket instead of KMS. *rc* is the `--rc` word (`cbr` or `vbr`), written as
-    `vaapi_rc`; Sunshine ignores it for the other encoders.
+    `vaapi_rc`; Sunshine ignores it for the other encoders. *output_name*,
+    when set, pins Sunshine to that output (used by virtual-monitor desktop).
     """
     apps = directory / "apps.json"
     state = directory / "sunshine_state.json"
@@ -130,11 +132,13 @@ def sunshine_conf(
     cert = cert or (directory / "cert.pem")
     log = directory / "sunshine.log"
     capture_line = f"capture = {capture}\n" if capture else ""
+    output_line = f"output_name = {output_name}\n" if output_name else ""
     return (
         f"port = {port}\n"
         f"encoder = {encoder}\n"
         f"vaapi_rc = {rc}\n"
         f"{capture_line}"
+        f"{output_line}"
         f"address_family = ipv4\n"
         f"upnp = disabled\n"
         f"sunshine_name = {name}\n"
@@ -175,6 +179,7 @@ def meta_document(
     desktop: str = "",
     capture: str = "",
     rc: str = DEFAULT_RC,
+    output_name: str = "",
 ) -> str:
     body: dict[str, object] = {
         "command": command,
@@ -191,6 +196,8 @@ def meta_document(
         body["desktop"] = desktop
     if capture:
         body["capture"] = capture
+    if output_name:
+        body["output"] = output_name
     return json.dumps(body, indent=2) + "\n"
 
 
@@ -210,20 +217,58 @@ def write_instance(
     desktop: str = "",
     capture: str = "",
     rc: str = DEFAULT_RC,
+    output_name: str = "",
 ) -> None:
     validate_name(name)
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "sunshine.conf").write_text(
-        sunshine_conf(directory, name, cert, key, port, encoder, capture, rc),
+        sunshine_conf(directory, name, cert, key, port, encoder, capture, rc, output_name),
         encoding="utf-8",
     )
     (directory / "apps.json").write_text(apps_document(name), encoding="utf-8")
     (directory / "meta.json").write_text(
         meta_document(
-            command, resolution, sink, audio, tray, verbose, port, encoder, desktop, capture, rc
+            command,
+            resolution,
+            sink,
+            audio,
+            tray,
+            verbose,
+            port,
+            encoder,
+            desktop,
+            capture,
+            rc,
+            output_name,
         ),
         encoding="utf-8",
     )
+
+
+def set_instance_output(directory: Path, output_name: str, resolution: str = "") -> None:
+    """Record the virtual output name (and optional resolution) in sunshine.conf and meta.json."""
+    conf_path = directory / "sunshine.conf"
+    if conf_path.is_file():
+        lines = conf_path.read_text(encoding="utf-8").splitlines()
+        updated: list[str] = []
+        replaced = False
+        for line in lines:
+            if line.startswith("output_name =") or line.startswith("output_name="):
+                updated.append(f"output_name = {output_name}")
+                replaced = True
+            else:
+                updated.append(line)
+        if not replaced:
+            updated.append(f"output_name = {output_name}")
+        conf_path.write_text("\n".join(updated) + "\n", encoding="utf-8")
+
+    meta_path = directory / "meta.json"
+    meta = read_meta(directory)
+    if meta:
+        meta["output"] = output_name
+        if resolution:
+            meta["resolution"] = resolution
+        meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
 
 def ensure_backend_state(path: Path, unique_id: str, client_pem: str, client_uuid: str) -> None:
